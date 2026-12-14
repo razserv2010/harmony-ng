@@ -1120,6 +1120,11 @@ void load_settings_conf(void) {
                 }
             }
             else if (strcmp(key, "btn_backlight") == 0) g_btn_backlight_mode = (val >= 0 && val <= 2) ? val : 2;
+            else if (strcmp(key, "battery_display") == 0) { if (val >= 0 && val < BATTERY_DISPLAY_COUNT) g_battery_display = val; }
+            else if (strcmp(key, "touch_wake_only") == 0) { if (val >= 0 && val < 2) g_touch_wake_only = val; }
+            else if (strcmp(key, "key_screen_wake") == 0) { if (val >= 0 && val < 2) g_key_screen_wake = val; }
+            else if (strcmp(key, "list_text_size") == 0) { if (val >= 0 && val < 4) g_list_text_size = val; }
+            else if (strcmp(key, "list_text_color") == 0) { if (val >= 0 && val < 9) g_list_text_color = val; }
             else if (strcmp(key, "clean_wake") == 0) g_clean_wake = (val != 0);
             else if (strcmp(key, "night_start") == 0) g_night_start_hour = (val >= 0 && val <= 23) ? val : 22;
             else if (strcmp(key, "night_end") == 0) g_night_end_hour = (val >= 0 && val <= 23) ? val : 7;
@@ -1202,6 +1207,11 @@ void save_settings_conf(void) {
         "gyro=%d\n"
         "deep_standby=%d\n"
         "btn_backlight=%d\n"
+        "battery_display=%d\n"
+        "touch_wake_only=%d\n"
+        "key_screen_wake=%d\n"
+        "list_text_size=%d\n"
+        "list_text_color=%d\n"
         "clean_wake=%d\n"
         "night_start=%d\n"
         "night_end=%d\n"
@@ -1234,6 +1244,11 @@ void save_settings_conf(void) {
         g_gyro_enabled ? 1 : 0,
         g_deep_standby_min,
         g_btn_backlight_mode,
+        g_battery_display,
+        g_touch_wake_only,
+        g_key_screen_wake,
+        g_list_text_size,
+        g_list_text_color,
         g_clean_wake ? 1 : 0,
         g_night_start_hour,
         g_night_end_hour,

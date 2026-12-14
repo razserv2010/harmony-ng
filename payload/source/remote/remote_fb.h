@@ -30,8 +30,14 @@ void fb_invalidate_png_cache(const char *substr);
 /* PNG decodes and scalings since the last call, for the frame timing log */
 void fb_png_work_take(int *decodes, int *scales);
 
+const font_aa_t *fb_list_font(void);
+uint16_t fb_list_color(bool selected);
+const char *fb_list_size_label(void);
+const char *fb_list_color_label(void);
+
 #ifdef __cplusplus
 }
 #endif
+
 
 #endif /* HARMONY_REMOTE_FB_H */

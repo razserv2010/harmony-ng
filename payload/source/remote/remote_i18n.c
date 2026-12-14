@@ -204,6 +204,12 @@ static const char * const g_remote_strings[STR_COUNT][REMOTE_LANG_COUNT] = {
     { "Deep Standby", "Tiefschlaf", "Veille profonde", "Diepe slaapstand", "Suspension profunda", "Sospensione profonda", "שינה עמוקה" },
     /* STR_BATTERY_LEVEL */
     { "Battery Level", "Akkustand", "Niveau batterie", "Batterijniveau", "Nivel de bateria", "Livello batteria", "רמת סוללה" },
+    /* STR_BATTERY_DISPLAY */
+    { "Battery display", "Batterieanzeige", "Affichage pile", "Batterijweergave", "Vista bateria", "Vista batteria", "תצוגת סוללה" },
+    /* STR_BATTERY_ICON */
+    { "Icon", "Symbol", "Icone", "Icoon", "Icono", "Icona", "סמל" },
+    /* STR_BATTERY_PERCENT */
+    { "Percent", "Prozent", "Pourcent", "Procent", "Porcentaje", "Percentuale", "אחוזים" },
     /* STR_BATTERY_VOLTAGE */
     { "Battery Voltage", "Akkuspannung", "Tension batterie", "Batterijspanning", "Voltaje de bateria", "Tensione batteria", "מתח סוללה" },
     /* STR_SUSPEND_RAM */
@@ -466,6 +472,42 @@ static const char * const g_remote_strings[STR_COUNT][REMOTE_LANG_COUNT] = {
     { "ON", "EIN", "ACTIF", "AAN", "SI", "SI", "פעיל" },
     /* STR_THEME_OFF */
     { "OFF", "AUS", "INACTIF", "UIT", "NO", "NO", "כבוי" },
+    /* STR_TOUCH_WAKE_ONLY */
+    { "Touch wake only", "Beruehrung weckt nur", "Toucher pour reveiller", "Aanraken wekt alleen", "Toque solo despierta", "Tocco solo risveglio", "נגיעה להעיר בלבד" },
+    /* STR_KEY_SCREEN_WAKE */
+    { "Key screen wake", "Tasten wecken Display", "Ecran avec touches", "Scherm aan bij toets", "Pantalla con teclas", "Schermo con tasti", "מסך בלחיצת מקש" },
+    /* STR_BATTERY_BOTH */
+    { "Both", "Beide", "Les deux", "Beide", "Ambos", "Entrambi", "שניהם" },
+    /* STR_TEXT_APPEARANCE */
+    { "Text appearance", "Textdarstellung", "Aspect du texte", "Tekstweergave", "Aspecto del texto", "Aspetto testo", "עיצוב טקסט" },
+    /* STR_LIST_TEXT_SIZE */
+    { "List text size", "Listenschrift", "Taille des listes", "Tekstgrootte lijst", "Texto de listas", "Testo degli elenchi", "גודל כתב ברשימות" },
+    /* STR_LIST_TEXT_COLOR */
+    { "Text color", "Textfarbe", "Couleur du texte", "Tekstkleur", "Color del texto", "Colore testo", "צבע כתב" },
+    /* STR_RESET_TEXT */
+    { "Reset text", "Text zuruecksetzen", "Retablir le texte", "Tekst herstellen", "Restablecer texto", "Ripristina testo", "איפוס כתב" },
+    /* STR_TEXT_SMALL */
+    { "Small", "Klein", "Petit", "Klein", "Pequeno", "Piccolo", "קטן" },
+    /* STR_COLOR_THEME */
+    { "Theme", "Thema", "Theme", "Thema", "Tema", "Tema", "ערכת נושא" },
+    /* STR_COLOR_WHITE */
+    { "White", "Weiss", "Blanc", "Wit", "Blanco", "Bianco", "לבן" },
+    /* STR_COLOR_BLACK */
+    { "Black", "Schwarz", "Noir", "Zwart", "Negro", "Nero", "שחור" },
+    /* STR_COLOR_CYAN */
+    { "Cyan", "Cyan", "Cyan", "Cyaan", "Cian", "Ciano", "תכלת" },
+    /* STR_COLOR_GREEN */
+    { "Green", "Gruen", "Vert", "Groen", "Verde", "Verde", "ירוק" },
+    /* STR_COLOR_YELLOW */
+    { "Yellow", "Gelb", "Jaune", "Geel", "Amarillo", "Giallo", "צהוב" },
+    /* STR_COLOR_ORANGE */
+    { "Orange", "Orange", "Orange", "Oranje", "Naranja", "Arancione", "כתום" },
+    /* STR_COLOR_PINK */
+    { "Pink", "Rosa", "Rose", "Roze", "Rosa", "Rosa", "ורוד" },
+    /* STR_COLOR_BLUE */
+    { "Blue", "Blau", "Bleu", "Blauw", "Azul", "Blu", "כחול" },
+    /* STR_TEXT_BACK */
+    { "Back", "Zurueck", "Retour", "Terug", "Volver", "Indietro", "חזרה" },
 };
 
 /* Match the effective language: an English fallback must use English geometry too. */

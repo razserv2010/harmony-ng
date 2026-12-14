@@ -278,8 +278,8 @@ void render_devices_screen(void) {
 
         const char *disp = confirming ? tr(STR_CONFIRM_QUESTION) : label;
         bool rtl = label_is_rtl(disp);
-        const font_aa_t *f = &g_font_main;
-        uint16_t text_col = confirming ? RGB_YELLOW : (is_sel ? RGB_WHITE : RGB_CYAN);
+        const font_aa_t *f = fb_list_font();
+        uint16_t text_col = confirming ? RGB_YELLOW : fb_list_color(is_sel);
 
         if (!confirming && icon_only && has_btn_icon) {
             int isz = h - 12;
@@ -434,14 +434,14 @@ void render_device_browser_view(void) {
         char fit[RF_NAME_SIZE];
         fb_draw_text_aa(14, SETTINGS_HEADING_Y, fb_fit_text_aa(fit, sizeof(fit), g_rf_devices[g_browse_dev].name, &g_font_title, FB_WIDTH - 28), RGB_CYAN, &g_font_title);
         if (total <= 0) {
-            fb_draw_text_aa(14, start_y + 10, tr(STR_CONFIGURE_IN_WEBUI), RGB_TEXT_MUTED, &g_font_main);
+            fb_draw_text_aa(14, start_y + 10, tr(STR_CONFIGURE_IN_WEBUI), RGB_TEXT_MUTED, fb_list_font());
             return;
         }
     }
 
     if (total <= 0) {
         fb_draw_text_aa(8, start_y + 20, tr(STR_NO_DEVICES), RGB_WHITE, &g_font_title);
-        fb_draw_text_aa(8, start_y + 45, tr(STR_CONFIGURE_IN_WEBUI), RGB_CYAN, &g_font_main);
+        fb_draw_text_aa(8, start_y + 45, tr(STR_CONFIGURE_IN_WEBUI), RGB_CYAN, fb_list_font());
         return;
     }
 
@@ -476,8 +476,8 @@ void render_device_browser_view(void) {
 
         int text_x = has_icon ? 14 + icon_size + 6 : 16;
         char fit[RF_NAME_SIZE];
-        fb_fit_text_aa(fit, sizeof(fit), label, &g_font_main, FB_WIDTH - 30 - text_x);
-        fb_draw_text_aa(text_x, y + (card_h - g_font_main.height) / 2, fit, is_sel ? RGB_WHITE : RGB_CYAN, &g_font_main);
+        fb_fit_text_aa(fit, sizeof(fit), label, fb_list_font(), FB_WIDTH - 30 - text_x);
+        fb_draw_text_aa(text_x, y + (card_h - fb_list_font()->height) / 2, fit, fb_list_color(is_sel), fb_list_font());
         if (g_browse_dev < 0) {
             fb_draw_text_aa(FB_WIDTH - 24, y + (card_h - g_font_title.height) / 2, ">", is_sel ? RGB_CYAN : RGB_TEXT_MUTED, &g_font_title);
         }

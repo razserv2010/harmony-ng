@@ -116,6 +116,7 @@ int g_act_trigger_count = 0;
 bool g_gyro_enabled = true;
 int g_deep_standby_min = -1;   /* -1 = at once (2 s after the screen blanks, as stock), 15, 30, 60, 120, 240, 0 = never */
 int g_btn_backlight_mode = 2;  /* 0 = OFF, 1 = ON, 2 = NIGHT_SCHEDULE */
+int g_battery_display = BATTERY_DISPLAY_ICON;
 bool g_clean_wake = false;     /* keeps the panel powered while the screen is off (see fb_set_blank) */
 bool g_theme_auto = false;
 char g_theme_day[32] = "light", g_theme_night[32] = "dark", g_theme_manual[32] = "colourful";
@@ -413,3 +414,8 @@ bool remote_log_rotate(const char *path, long max_bytes) {
     printf("[*] Log over %ld bytes: the previous part is in %s\n", max_bytes, old);
     return true;
 }
+
+bool g_touch_wake_only = true;
+bool g_key_screen_wake = true;
+int g_list_text_size = 0;
+int g_list_text_color = 0;
