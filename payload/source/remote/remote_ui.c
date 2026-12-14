@@ -46,6 +46,7 @@ static const char *link_badge(const link_quality_t *q) {
 void header_layout(header_layout_t *l) {
     const font_aa_t *hdr_font = g_theme.font_main_base ? g_theme.font_main_base : &g_font_main;
     int x = FB_WIDTH - 4 - fb_text_width_aa("00:00", hdr_font); /* time */
+    if (g_battery_display == BATTERY_DISPLAY_BOTH) x -= BATT_W + 4;
     x -= 4 + BATT_W + 4;                                          /* battery */
     if (strcmp(g_battery_info.powersource, "usb") == 0) x -= 2 + 18; /* USB */
     link_quality(get_monotonic_ms(), &l->link);
@@ -187,6 +188,8 @@ void render_header(void) {
         fb_fill_rect(bx + 2, by + 2, fw, HDR_GLYPH_H - 4, fill);
     }
 
+    if (g_battery_display == BATTERY_DISPLAY_BOTH) draw_battery_percent(bx + BATT_W + 4, HDR_BASE - 6, pct, fill);
+
     time_t now = ui_wall_time();
     struct tm *tm_info = localtime(&now);
     char time_str[16] = "12:00";
@@ -199,12 +202,14 @@ void render_header(void) {
 }
 
 int ui_screen_btn_row_h(void) {
-    int h = g_font_main.height + 25;
+    int fh = fb_list_font()->height;
+    int h = (fh > g_font_main.height ? fh : g_font_main.height) + 25;
     return h < 40 ? 40 : h;
 }
 
 int ui_list_row_h(void) {
-    int h = g_font_main.height + 19;
+    int fh = fb_list_font()->height;
+    int h = (fh > g_font_main.height ? fh : g_font_main.height) + 19;
     return h < LIST_ROW_H ? LIST_ROW_H : h;
 }
 

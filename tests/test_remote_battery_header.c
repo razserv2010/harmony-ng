@@ -45,7 +45,7 @@ void __wrap_fb_draw_rect(int x,int y,int w,int h,uint16_t c) {
 }
 void __real_fb_fill_rect(int,int,int,int,uint16_t);
 void __wrap_fb_fill_rect(int x,int y,int w,int h,uint16_t c) {
-    if (w==1 && h==1 && x>=bx && x<bx+21 && y>=by && y<by+9) numeric_pixels++;
+    if (w==1 && h==1 && x>=bx && x<bx+(g_battery_display == BATTERY_DISPLAY_BOTH ? 46 : 21) && y>=by && y<by+9) numeric_pixels++;
     __real_fb_fill_rect(x,y,w,h,c);
 }
 void __real_fb_draw_text(int,int,const char*,uint16_t,uint16_t,int);
@@ -88,26 +88,30 @@ int main(void) {
                 for(int y=0;y<34;y++) for(int x=0;x<FB_WIDTH;x++)
                     if(x<bx || x>=bx+21 || y<by || y>=by+9)
                         assert(before[y*FB_WIDTH+x]==g_backbuffer[y*FB_WIDTH+x]);
+                g_battery_display = BATTERY_DISPLAY_BOTH;
+                reads = icons = numeric_pixels = 0;
+                render_header();
+                assert(reads == 1 && icons == 1 && numeric_pixels > 0);
                 cases++;
             }
         }
     }
-    static const char *expected[7][4] = {
-        { "Battery Level", "Battery display", "Icon", "Percent" },
-        { "Akkustand", "Batterieanzeige", "Symbol", "Prozent" },
-        { "Niveau batterie", "Affichage pile", "Icone", "Pourcent" },
-        { "Batterijniveau", "Batterijweergave", "Icoon", "Procent" },
-        { "Nivel de bateria", "Vista bateria", "Icono", "Porcentaje" },
-        { "Livello batteria", "Vista batteria", "Icona", "Percentuale" },
-        { "רמת סוללה", "תצוגת סוללה", "סמל", "אחוזים" }
+    static const char *expected[7][5] = {
+        { "Battery Level", "Battery display", "Icon", "Percent", "Both" },
+        { "Akkustand", "Batterieanzeige", "Symbol", "Prozent", "Beide" },
+        { "Niveau batterie", "Affichage pile", "Icone", "Pourcent", "Les deux" },
+        { "Batterijniveau", "Batterijweergave", "Icoon", "Procent", "Beide" },
+        { "Nivel de bateria", "Vista bateria", "Icono", "Porcentaje", "Ambos" },
+        { "Livello batteria", "Vista batteria", "Icona", "Percentuale", "Entrambi" },
+        { "רמת סוללה", "תצוגת סוללה", "סמל", "אחוזים", "שניהם" }
     };
-    const remote_str_id_t ids[] = { STR_BATTERY_LEVEL, STR_BATTERY_DISPLAY, STR_BATTERY_ICON, STR_BATTERY_PERCENT };
+    const remote_str_id_t ids[] = { STR_BATTERY_LEVEL, STR_BATTERY_DISPLAY, STR_BATTERY_ICON, STR_BATTERY_PERCENT, STR_BATTERY_BOTH };
     g_current_view = VIEW_SETTINGS;
     g_settings_subview = SETTINGS_VIEW_POWER;
     checking_power = true;
     for (int lang = 0; lang < REMOTE_LANG_COUNT; lang++) {
         g_language = lang;
-        for (int i = 0; i < 4; i++) assert(!strcmp(tr(ids[i]), expected[lang][i]));
+        for (int i = 0; i < 5; i++) assert(!strcmp(tr(ids[i]), expected[lang][i]));
         for (int mode = 0; mode < BATTERY_DISPLAY_COUNT; mode++) {
             char value[32];
             snprintf(value, sizeof(value), "[ %s ]", expected[lang][mode + 2]);

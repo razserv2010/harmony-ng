@@ -414,3 +414,8 @@ bool remote_log_rotate(const char *path, long max_bytes) {
     printf("[*] Log over %ld bytes: the previous part is in %s\n", max_bytes, old);
     return true;
 }
+
+bool g_touch_wake_only = true;
+bool g_key_screen_wake = true;
+int g_list_text_size = 0;
+int g_list_text_color = 0;

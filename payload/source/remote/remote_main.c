@@ -15,6 +15,7 @@
 #include "remote_platform.h"
 #include "remote_flightlog.h"
 #include "remote_battery.h"
+#include "remote_touch_wake.h"
 #include "ota_source.h"
 
 #include <stdio.h>
@@ -204,6 +205,7 @@ static void key_set_swallowed(int code, bool on) {
 /* Touch controllers that report their own coordinate range (the Clearpad TM2176
  * on the Harmony Ultimate reports 0-782 x 0-1009) are scaled to the framebuffer.
  * Controllers whose range is already close to screen pixels are left as they are. */
+static remote_touch_wake_t s_touch_wake;
 static int s_touch_max_x = 0;
 static int s_touch_max_y = 0;
 
@@ -939,16 +941,7 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (ev.type == EV_KEY) {
-                    if (!g_screen_on && (ev.value == 1 || key_woke)) {
-                        /* A press with the screen off: the key first. Only the idle timer and the
-                         * radio now, then the key is handled below as with the screen on, and the
-                         * screen is lit when no key event is waiting any more. Waking the screen
-                         * first cost the key the whole unblank and a full frame. */
-                        if (!key_woke) remote_key_wake_radio();
-                        key_woke = true;
-                    } else {
-                        reset_idle_timer();
-                    }
+                    key_woke = remote_key_prepare_input(ev.code, ev.value, key_woke);
                     /* The release of the key held over RF always goes out: an overlay, a view
                      * change or a blank screen would drop it below, and the hold repeats would
                      * go on until the next key */
@@ -1021,6 +1014,14 @@ int main(int argc, char **argv) {
             struct input_event ev;
             while (read(g_touch_fd, &ev, sizeof(ev)) == sizeof(ev)) {
                 if (ev.type == EV_KEY && ev.value == 0 && (ev.code == 102 || ev.code == 364)) remote_key_held_reset();
+                bool touch_wake = false;
+                if (remote_touch_wake_filter(&s_touch_wake, &ev, g_screen_on,
+                        g_touch_wake_only, g_touch_enabled, &touch_wake)) {
+                    g_touch_is_down = false;
+                    g_touch_need_down_latch = false;
+                    if (touch_wake) { gestures_touch_woke(); reset_idle_timer(); }
+                    continue;
+                }
                 if (!g_screen_on) {
                     bool should_wake = false;
                     if (ev.type == EV_KEY && ev.value == 1) {

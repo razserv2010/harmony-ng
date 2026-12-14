@@ -186,11 +186,8 @@ void execute_settings_action(int idx) {
                 save_settings_conf();
                 break;
             case 8:
-                g_font_size = (g_font_size + 1) % 3;
-                pthread_mutex_lock(&g_render_mutex); /* frees the scaled fonts the renderer may draw with */
-                theme_apply_font_size(g_font_size);
-                pthread_mutex_unlock(&g_render_mutex);
-                save_settings_conf();
+                g_settings_subview = SETTINGS_VIEW_TEXT;
+                g_selected_sub_item = 0;
                 break;
             default: break;
         }
@@ -233,6 +230,25 @@ void execute_settings_action(int idx) {
         return;
     }
 
+    if (g_settings_subview == SETTINGS_VIEW_TEXT) {
+        switch (idx) {
+            case 0:
+                g_font_size = (g_font_size + 1) % 3;
+                pthread_mutex_lock(&g_render_mutex);
+                theme_apply_font_size(g_font_size);
+                pthread_mutex_unlock(&g_render_mutex);
+                break;
+            case 1: g_list_text_size = (g_list_text_size + 1) % 4; break;
+            case 2: g_list_text_color = (g_list_text_color + 1) % 9; break;
+            case 3: g_list_text_size = 0; g_list_text_color = 0; break;
+            case 4: g_settings_subview = SETTINGS_VIEW_DISPLAY; g_selected_sub_item = 8; return;
+            default: return;
+        }
+        save_settings_conf();
+        g_screen_dirty = true;
+        return;
+    }
+
     if (g_settings_subview == SETTINGS_VIEW_TOUCH) {
         switch (idx) {
             case 0:
@@ -262,6 +278,8 @@ void execute_settings_action(int idx) {
                 save_settings_conf();
                 remote_haptic_tap();
                 break;
+            case 5: g_touch_wake_only = !g_touch_wake_only; save_settings_conf(); break;
+            case 6: g_key_screen_wake = !g_key_screen_wake; save_settings_conf(); break;
             default: break;
         }
         return;

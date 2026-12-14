@@ -17,7 +17,8 @@ int get_settings_sub_count(void) {
         case SETTINGS_VIEW_ACTIVITIES: return 5;
         case SETTINGS_VIEW_DISPLAY:    return 9;
         case SETTINGS_VIEW_THEME_SCHEDULE: return 6;
-        case SETTINGS_VIEW_TOUCH:      return 5;
+        case SETTINGS_VIEW_TOUCH:      return 7;
+        case SETTINGS_VIEW_TEXT:       return 5;
         case SETTINGS_VIEW_POWER:      return 6;
         case SETTINGS_VIEW_SYSTEM:     return 3;
         case SETTINGS_VIEW_UPDATE:     return 2;
@@ -468,8 +469,17 @@ void render_settings_screen(void) {
             render_settings_items(tr(STR_DISPLAY_THEME), 6, labels, values, NULL, NULL, g_selected_sub_item);
             break;
         }
+        case SETTINGS_VIEW_TEXT: {
+            const char *labels[5] = {tr(STR_FONT_SIZE), tr(STR_LIST_TEXT_SIZE), tr(STR_LIST_TEXT_COLOR), tr(STR_RESET_TEXT), tr(STR_TEXT_BACK)};
+            char values[5][32] = {{0}};
+            snprintf(values[0], sizeof(values[0]), "%s", tr(g_font_size == RF_FONT_LARGE ? STR_FONT_LARGE : g_font_size == RF_FONT_XLARGE ? STR_FONT_XLARGE : STR_FONT_NORMAL));
+            snprintf(values[1], sizeof(values[1]), "%s", fb_list_size_label());
+            snprintf(values[2], sizeof(values[2]), "%s", fb_list_color_label());
+            render_settings_items(tr(STR_TEXT_APPEARANCE), 5, labels, values, NULL, NULL, g_selected_sub_item);
+            break;
+        }
         case SETTINGS_VIEW_DISPLAY: {
-            const char *labels[9] = { tr(STR_DISPLAY_BRIGHTNESS), tr(STR_DISPLAY_TIMEOUT), tr(STR_BTN_BACKLIGHT), tr(STR_NIGHT_START), tr(STR_NIGHT_END), tr(STR_DISPLAY_THEME), tr(STR_HOME_LAYOUT), tr(STR_CLEAN_WAKE), tr(STR_FONT_SIZE) };
+            const char *labels[9] = { tr(STR_DISPLAY_BRIGHTNESS), tr(STR_DISPLAY_TIMEOUT), tr(STR_BTN_BACKLIGHT), tr(STR_NIGHT_START), tr(STR_NIGHT_END), tr(STR_DISPLAY_THEME), tr(STR_HOME_LAYOUT), tr(STR_CLEAN_WAKE), tr(STR_TEXT_APPEARANCE) };
             const char *const layouts[HOME_LAYOUT_COUNT] = { tr(STR_DETAIL_THEME), tr(STR_DETAIL_LIST), tr(STR_DETAIL_GRID), tr(STR_DETAIL_CAROUSEL) };
             const char *font_val = (g_font_size == RF_FONT_LARGE) ? tr(STR_FONT_LARGE)
                                  : (g_font_size == RF_FONT_XLARGE ? tr(STR_FONT_XLARGE) : tr(STR_FONT_NORMAL));
@@ -509,9 +519,9 @@ void render_settings_screen(void) {
             break;
         }
         case SETTINGS_VIEW_TOUCH: {
-            const char *labels[5] = { tr(STR_TOUCHSCREEN), tr(STR_CAP_BUTTONS), tr(STR_TOUCH_SENSITIVITY), tr(STR_PHYSICAL_NAV),
-                                      tr(STR_HAPTIC_FEEDBACK) };
-            char values[5][32];
+            const char *labels[7] = { tr(STR_TOUCHSCREEN), tr(STR_CAP_BUTTONS), tr(STR_TOUCH_SENSITIVITY), tr(STR_PHYSICAL_NAV),
+                                      tr(STR_HAPTIC_FEEDBACK), tr(STR_TOUCH_WAKE_ONLY), tr(STR_KEY_SCREEN_WAKE) };
+            char values[7][32];
             snprintf(values[0], sizeof(values[0]), "[ %s ]", g_touch_enabled ? tr(STR_DETAIL_ON) : tr(STR_DETAIL_OFF));
             snprintf(values[1], sizeof(values[1]), "[ %s ]", g_cap_buttons_enabled ? tr(STR_DETAIL_ON) : tr(STR_DETAIL_OFF));
             const char *sens_names[] = { "", tr(STR_DETAIL_LOW), tr(STR_DETAIL_NORMAL), tr(STR_DETAIL_HIGH) };
@@ -520,21 +530,25 @@ void render_settings_screen(void) {
             snprintf(values[3], sizeof(values[3]), "[ %s ]", g_physical_nav_enabled ? tr(STR_DETAIL_ON) : tr(STR_DETAIL_OFF));
             if (g_haptic_ms > 0) snprintf(values[4], sizeof(values[4]), "[ %d ms ]", g_haptic_ms);
             else snprintf(values[4], sizeof(values[4]), tr(STR_DETAIL_FORMAT_OFF));
-            uint16_t cols[5] = {
+            snprintf(values[5], sizeof(values[5]), "[ %s ]", tr(g_touch_wake_only ? STR_DETAIL_ON : STR_DETAIL_OFF));
+            snprintf(values[6], sizeof(values[6]), "[ %s ]", tr(g_key_screen_wake ? STR_DETAIL_ON : STR_DETAIL_OFF));
+            uint16_t cols[7] = {
                 g_touch_enabled ? RGB_GREEN : RGB_RED,
                 g_cap_buttons_enabled ? RGB_GREEN : RGB_RED,
                 RGB_TEAL,
                 g_physical_nav_enabled ? RGB_GREEN : RGB_RED,
-                g_haptic_ms > 0 ? RGB_GREEN : RGB_RED
+                g_haptic_ms > 0 ? RGB_GREEN : RGB_RED,
+                g_touch_wake_only ? RGB_GREEN : RGB_RED,
+                g_key_screen_wake ? RGB_GREEN : RGB_RED
             };
-            const char *icons[5] = {
+            const char *icons[7] = {
                 "/opt/luadraws/appscommon/asset/gesture/hint.png",
                 "/opt/luadraws/appscommon/asset/footer/devices.png",
                 "/opt/luadraws/appscommon/asset/gesture/gesturehand.png",
                 "/opt/luadraws/appscommon/asset/edit/arrow.png",
                 "/opt/luadraws/appscommon/asset/footer/gesture_cue.png"
             };
-            render_settings_items(tr(STR_CAT_TOUCH), 5, labels, values, cols, icons, g_selected_sub_item);
+            render_settings_items(tr(STR_CAT_TOUCH), 7, labels, values, cols, icons, g_selected_sub_item);
             break;
         }
         case SETTINGS_VIEW_POWER: {
@@ -552,7 +566,7 @@ void render_settings_screen(void) {
             snprintf(values[2], sizeof(values[2]), "[ %d%% %dmV ]", g_battery_info.percent, g_battery_info.voltage_mv);
             snprintf(values[3], sizeof(values[3]), "[ %s ]", g_power_debug ? tr(STR_DETAIL_ON) : tr(STR_DETAIL_OFF));
             snprintf(values[4], sizeof(values[4]), tr(STR_DETAIL_FORMAT_SLEEP));
-            const remote_str_id_t modes[] = { STR_BATTERY_ICON, STR_BATTERY_PERCENT };
+            const remote_str_id_t modes[] = { STR_BATTERY_ICON, STR_BATTERY_PERCENT, STR_BATTERY_BOTH };
             snprintf(values[5], sizeof(values[5]), "[ %s ]", tr(modes[g_battery_display]));
             uint16_t cols[6] = {
                 g_gyro_enabled ? RGB_GREEN : RGB_RED,

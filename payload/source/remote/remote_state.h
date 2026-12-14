@@ -116,7 +116,8 @@ typedef enum {
     SETTINGS_VIEW_FACTORY_RESET,
     SETTINGS_VIEW_REBOOT,
     SETTINGS_VIEW_SUSPEND,
-    SETTINGS_VIEW_THEME_SCHEDULE
+    SETTINGS_VIEW_THEME_SCHEDULE,
+    SETTINGS_VIEW_TEXT
 } settings_subview_t;
 
 
@@ -323,7 +324,7 @@ extern int g_act_trigger_count;
 extern bool g_gyro_enabled;
 extern int g_deep_standby_min;
 extern int g_btn_backlight_mode;
-enum { BATTERY_DISPLAY_ICON, BATTERY_DISPLAY_PERCENT, BATTERY_DISPLAY_COUNT };
+enum { BATTERY_DISPLAY_ICON, BATTERY_DISPLAY_PERCENT, BATTERY_DISPLAY_BOTH, BATTERY_DISPLAY_COUNT };
 extern int g_battery_display;
 extern bool g_clean_wake;
 extern bool g_theme_auto;
@@ -458,8 +459,14 @@ int get_active_btn_item(uint8_t ctype, int filtered_idx, char *out_label, size_t
 int get_active_dev_cmd_count(void);
 int get_active_dev_cmd_item(int filtered_idx, char *out_label, size_t label_len, uint8_t *out_btn_index, uint8_t *out_atype, char *out_icon, size_t icon_len, uint16_t *out_icon_id);
 
+extern bool g_touch_wake_only;
+extern bool g_key_screen_wake;
+extern int g_list_text_size;
+extern int g_list_text_color;
+
 #ifdef __cplusplus
 }
 #endif
+
 
 #endif /* HARMONY_REMOTE_STATE_H */
