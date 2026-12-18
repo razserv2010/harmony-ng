@@ -9,6 +9,7 @@ extern "C" {
 
 int rf_spi_open(void);
 void rf_spi_close(void);
+int flash_cc2544(void);
 int rf_write_cmd(const uint8_t *cmd, size_t len);
 /* One RF_OTA_DATA frame (windowed OTA): 26-byte chunk idx, ack_req sets the ACK request bit */
 int rf_send_ota_data(uint8_t slot, uint32_t idx, bool ack_req, const uint8_t *data, size_t len);
@@ -22,9 +23,7 @@ int rf_wake_remote(uint8_t slot, int attempts);
 /* An ACK received from slot (0 = not known) for the frame with sequence number seq */
 void rf_signal_ack_from(uint8_t slot, uint8_t seq, uint8_t status, const uint8_t *payload);
 void rf_signal_ack(uint8_t seq, uint8_t status, const uint8_t *payload);
-void rf_query_fw_version(void);
 void query_paired_devices(void);
-void rf_request_paired_devices_query(void);
 void *rx_worker(void *arg);
 /* Read errors in a row (100 ms apart) after which rx_worker() sets g_rf_read_failed and stops
  * hub_rf (g_running false): main() then exits with 1 and the supervisor restarts it */

@@ -5,17 +5,11 @@ publish_ota.py - Package and publish binaries & WebUI assets to OTA repository /
 Features:
   1. Packages native MIPS binaries (Hub), ARM binary (remote), and WebUI bundle (www.tar.gz)
   2. Generates manifest.json with SHA256 and MD5 checksums
-  3. Prepares or pushes to a dedicated orphan branch (or remote repository) with a single squashed commit:
-     ota4 for v4 and later (the Linux 6.18 system; --v4-pointer-branch ota also writes VERSION_V4 for v3
-     Hubs), ota for v3, ota-beta for pre-releases. This tree builds v4 only: it pushes no 3.x release.
-     A v4-time64 build goes to ota4-time64 or ota-beta-time64, and writes VERSION_TIME64 onto ota4 or
-     ota-beta, where v4 Hubs find it (update.sh follow_time64).
+  3. Prepares or pushes to dedicated orphan branch 'ota' (or remote repository) with a single squashed commit
 """
 
-import io
 import os
 import sys
-import time
 import json
 import hashlib
 import shutil
@@ -53,6 +47,10 @@ HUB_BINARIES = [
     "hub_rf",
     "hub_btstack",
     "hub_sntp",
+    "hub_sync",
+    "mknod",
+    "register_ehci",
+    "eth_fix",
 ]
 
 # Shared libraries for plugins, installed to /data/harmony/lib by update.sh
@@ -64,28 +62,6 @@ REMOTE_BINARIES = [
     "remote_ui",
     "remote_ui.ota.gz",
 ]
-
-PLATFORMS = ("v4", "v4-time64")
-
-
-def build_platform() -> str:
-    """The platform of the Hub binaries (build/output/platform) and of the remote image
-    (build/output/remote/platform), as build/compile_all.sh wrote them: both there and equal. A
-    missing file is an error, not "v4": a v4-time64 build named v4 would reach every 32-bit Hub."""
-    found = []
-    for paths, what in ((MIPS_SEARCH_PATHS, "Hub"), (ARM_SEARCH_PATHS[:2], "remote")):
-        f = find_candidate_file("platform", paths)
-        if not f:
-            raise SystemExit(f"[-] No platform file for the {what} binaries: build them with build/compile_all.sh")
-        value = f.read_text(encoding="utf-8").strip()
-        if value not in PLATFORMS:
-            raise SystemExit(f"[-] {f}: unknown platform {value!r}")
-        found.append(value)
-    if found[0] != found[1]:
-        raise SystemExit(f"[-] The Hub binaries are for {found[0]}, the remote image for {found[1]}: "
-                         "build both with the same toolchain version")
-    return found[0]
-
 
 def find_candidate_file(name: str, search_paths: list[Path]) -> Path | None:
     for sp in search_paths:
@@ -113,16 +89,12 @@ def package_ota(output_dir: Path, version: str, ota_installable: bool = True, ch
     # 1. Version file
     # For v2+ releases, keep root VERSION at 1.14.0 so existing 1.*.* hubs do not attempt 2.0 upgrade over the air.
     # Write v2/VERSION and VERSION_V2 for 2.0+ clients.
-    # v4 (Linux 6.18 system) has a branch of its own (ota4) with a plain VERSION: the ota branch keeps
-    # the last v3 release for v3 Hubs, which only get VERSION_V4 there (publish_v4_pointer).
     try:
         major = int(version.split(".")[0])
     except Exception:
         major = 1
 
-    if major >= 4:
-        (output_dir / "VERSION").write_text(version + "\n", encoding="utf-8")
-    elif major >= 2:
+    if major >= 2:
         (output_dir / "VERSION").write_text("1.14.0\n", encoding="utf-8")
         (output_dir / "VERSION_V2").write_text(version + "\n", encoding="utf-8")
         v2_dir = output_dir / "v2"
@@ -179,8 +151,10 @@ def package_ota(output_dir: Path, version: str, ota_installable: bool = True, ch
                 ota_tar = arm_target / bname
                 print(f"[*] Packaging remote OTA bundle (binary + scripts) into {ota_tar.name}...")
                 with tarfile.open(ota_tar, "w:gz") as tar:
-                    # no "elite_ui": a remote older than 2.4.0 is updated over USB (needs_usb)
                     tar.add(remote_bin, arcname="remote_ui")
+                    # Transition: a remote on a build from before the elite -> remote rename looks
+                    # for "elite_ui" in the package; the new binary migrates its files at start
+                    tar.add(remote_bin, arcname="elite_ui")
                     for sf in ["rcS.local", "init.sh", "remote_watchdog.sh", "safe_reboot.sh", "factory_reset.sh"]:
                         sp = REPO_ROOT / "remote" / sf
                         if sp.is_file():
@@ -191,6 +165,10 @@ def package_ota(output_dir: Path, version: str, ota_installable: bool = True, ch
                     "md5": md5,
                     "sha256": sha
                 }
+                # Hubs on a build from before the rename download bin/arm/elite_ui.ota.gz
+                legacy = arm_target / "elite_ui.ota.gz"
+                shutil.copyfile(ota_tar, legacy)
+                manifest_files["bin/arm/elite_ui.ota.gz"] = dict(manifest_files[f"bin/arm/{bname}"])
                 continue
 
         src = find_candidate_file(bname, ARM_SEARCH_PATHS)
@@ -233,22 +211,6 @@ def package_ota(output_dir: Path, version: str, ota_installable: bool = True, ch
     else:
         print("[-] Warning: No built WebUI bundle found with index.html")
 
-    # 4b. Linux 6.18 system (build/build_kernel6.sh, build/build_rootfs6.sh): kernel and root
-    # file system images, for Hubs that run it (update.sh writes the kernel and stages the root
-    # file system for the next boot). Optional: a release without them updates Harmony-NG only.
-    k6_src = REPO_ROOT / "build" / "output" / "kernel6"
-    k6_target = output_dir / "kernel6"
-    for k6name in ("harmony-hub-flash.uImage", "harmony-hub-rootfs.sqfs"):
-        src = k6_src / k6name
-        if not src.is_file():
-            print(f"[*] {k6name} not built: no Linux 6.18 system image in this release")
-            continue
-        k6_target.mkdir(parents=True, exist_ok=True)
-        dst = k6_target / k6name
-        shutil.copy2(src, dst)
-        md5, sha = get_file_hashes(dst)
-        manifest_files[f"kernel6/{k6name}"] = {"size": dst.stat().st_size, "md5": md5, "sha256": sha}
-
     # 5. Unified Hub OTA bundle (hub_ota.tar.gz)
     hub_tar = output_dir / "hub_ota.tar.gz"
     print(f"[*] Creating unified Hub OTA package {hub_tar.name}...")
@@ -256,29 +218,28 @@ def package_ota(output_dir: Path, version: str, ota_installable: bool = True, ch
         # Version
         ver_file = (output_dir / "v2" / "VERSION") if (major >= 2 and (output_dir / "v2" / "VERSION").exists()) else (output_dir / "VERSION")
         tar.add(ver_file, arcname="VERSION")
-        # Binaries
-        # BusyBox and dropbear are the Linux 6.18 root file system's (build/build_rootfs6.sh)
-        for bname in HUB_BINARIES:
+        # Binaries. No BusyBox: every 3.x Hub has BusyBox 1.36.1 with this configuration (a 3.x
+        # Hub was installed by deploy_hub.py, and update.sh refuses another major version), and
+        # the builds differed only in the date in its banner. Each package still carried a
+        # "changed" bin/busybox, which update.sh (of every 3.x version: the installed one runs
+        # the install) writes as /cache/bin/busybox.new beside the old copy: 1.3 MB that a /cache
+        # holding the packed icon archive does not have, so the update stopped there (v3.1.0 to
+        # v3.1.1). Without the file every update.sh skips it. The release bundle keeps it.
+        for bname in HUB_BINARIES + ["dropbearmulti"]:
             src = find_candidate_file(bname, MIPS_SEARCH_PATHS)
             if src and src.exists():
-                tar.add(src, arcname=f"bin/{bname}")
+                # The SSH server takes Ed25519 user keys only. The update.sh of v2.5.3 and older
+                # installs bin/dropbearmulti unchecked and reboots, which would lock out a Hub
+                # whose root has no Ed25519 key: under this name that script skips it, and the new
+                # update.sh installs it as dropbearmulti behind its key check.
+                arc = "bin/dropbearmulti_ed25519" if bname == "dropbearmulti" else f"bin/{bname}"
+                tar.add(src, arcname=arc)
         # Scripts
         scripts_dir = REPO_ROOT / "payload" / "scripts"
         if scripts_dir.is_dir():
             for f in scripts_dir.iterdir():
                 if f.is_file():
                     tar.add(f, arcname=f"scripts/{f.name}")
-        # The platform mark as a script file: every update.sh installs scripts/ into /data/harmony,
-        # so also the one of 4.0.0 beta-2 and older replaces a mark a Hub kept from v4-time64 after it
-        # went back with such a beta's bundle (init.sh starts no service when it differs from the root file system's).
-        # The update.sh of the transition release on skips it (it writes the mark itself).
-        if major >= 4:
-            data = (build_platform() + "\n").encode("ascii")
-            info = tarfile.TarInfo("scripts/platform")
-            info.size = len(data)
-            info.mode = 0o644
-            info.mtime = int(time.time())
-            tar.addfile(info, io.BytesIO(data))
         # Config (CA bundle etc.)
         config_dir = REPO_ROOT / "payload" / "config"
         if config_dir.is_dir():
@@ -348,12 +309,6 @@ def package_ota(output_dir: Path, version: str, ota_installable: bool = True, ch
         "ota_installable": ota_installable,
         "files": manifest_files
     }
-    # The system the binaries run on (payload/source/ota_source.h: v4, or v4-time64 for uClibc-ng
-    # 1.0.59), as build/compile_all.sh read it from the compilers. Signed with the rest: a Hub
-    # refuses a manifest that names another platform (payload/source/ota_verify.c), whatever its
-    # version number says.
-    if major >= 4:
-        manifest["platform"] = build_platform()
     (output_dir / "manifest.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
     write_release_info(output_dir, version, ota_installable, channel)
     print(f"[+] Packaged {len(manifest_files)} artifacts into {output_dir}")
@@ -461,10 +416,8 @@ def sign_manifest(output_dir: Path, require: bool) -> bool:
     return True
 
 # Files that other steps keep on a branch and that the single commit pushed below would drop: the
-# v4 pointer that the v4 release writes onto the v3 branch (VERSION_V4, v4/VERSION), and the
-# time64 pointer that a v4-time64 release writes onto its v4 branch (VERSION_TIME64, read by
-# update.sh follow_time64): a later v4 release keeps the crossing offered.
-CARRIED_FILES = ("VERSION_V4", "v4", "VERSION_TIME64")
+# v4 pointer that the v4 release writes onto the v3 branch (VERSION_V4, v4/VERSION).
+CARRIED_FILES = ("VERSION_V4", "v4")
 
 
 def carry_branch_files(work: Path, remote_url: str, branch: str, staging_dir: Path) -> list:
@@ -521,88 +474,16 @@ def push_to_ota_branch(staging_dir: Path, version: str, remote_url: str = None, 
             print(f"[+] Single-commit git repository created locally in staging for branch '{branch}'.")
             print("    To push to GitHub, run with --remote <url> or git push -f.")
 
-def publish_v4_pointer(version: str, remote_url: str, branch: str = "ota"):
-    """Write VERSION_V4 and v4/VERSION onto the v3 branch, keeping everything else on it: v3 Hubs
-    install only the v3 release there and show the v4 banner from these files."""
-    publish_pointer(version, remote_url, branch, ("VERSION_V4", "v4/VERSION"))
-
-
-def publish_pointer(version: str, remote_url: str, branch: str, names: tuple):
-    """Write version into the files `names` on the remote's branch, keeping everything else on it."""
-    import tempfile
-    with tempfile.TemporaryDirectory() as tmp_git:
-        tmp_path = Path(tmp_git)
-        subprocess.run(["git", "clone", "--depth", "1", "--branch", branch, remote_url, str(tmp_path)], check=True)
-        for name in names:
-            (tmp_path / name).parent.mkdir(exist_ok=True)
-            (tmp_path / name).write_text(version + "\n", encoding="utf-8")
-        subprocess.run(["git", "add", *names], cwd=tmp_path, check=True)
-        if subprocess.run(["git", "diff", "--cached", "--quiet"], cwd=tmp_path).returncode == 0:
-            print(f"[+] {branch} already points to v{version}.")
-            return
-        subprocess.run(["git", "-c", "user.name=github-actions[bot]",
-                        "-c", "user.email=github-actions[bot]@users.noreply.github.com",
-                        "commit", "-m", f"{names[0]}: v{version}"], cwd=tmp_path, check=True)
-        subprocess.run(["git", "push", "origin", branch], cwd=tmp_path, check=True)
-        print(f"[+] {branch}: {' and '.join(names)} point to v{version}.")
-
-
-# The v4-time64 branches and the v4 branch each one's VERSION_TIME64 is on: update.sh
-# follow_time64 on a v4 Hub reads it there, and crosses when it names a newer release.
-TIME64_POINTER = {"ota4-time64": "ota4", "ota-beta-time64": "ota-beta"}
-
-
-def publish_time64_pointer(version: str, remote_url: str, branch: str):
-    """After a v4-time64 release reached `branch`: VERSION_TIME64 onto its v4 branch."""
-    if branch in TIME64_POINTER:
-        publish_pointer(version, remote_url, TIME64_POINTER[branch], ("VERSION_TIME64",))
-
-
-def major_of(version: str) -> int:
-    try:
-        return int(version.strip().lstrip("v").split(".")[0])
-    except ValueError:
-        return 0
-
-
-def ota_branch(version: str, channel: str = "stable", platform: str = "v4") -> str:
-    """The branch a release goes to: pre-releases and drafts to ota-beta; full releases of v4 and
-    later (the Linux 6.18 system) to ota4, of v2 and v3 to ota. A v4-time64 build to the same
-    name with -time64: a Hub reads its own platform's branches (update.sh)."""
-    branch = "ota-beta" if channel == "beta" else "ota4" if major_of(version) >= 4 else "ota"
-    return branch + "-time64" if platform == "v4-time64" else branch
-
-
-def check_ota_branch(version: str, branch: str, platform: str = "v4") -> None:
-    """ota holds the v3 releases (v3 Hubs install from it), ota4 the v4 ones: never the other. A
-    v4-time64 build goes to a -time64 branch only, and a v4 build never: each Hub refuses the other
-    platform's manifest, so on its branch a build would stop the updates of every Hub that reads it."""
-    if (platform == "v4-time64") != (branch in TIME64_POINTER):
-        raise SystemExit(f"[-] A {platform} build does not go to {branch}: its branch is "
-                         f"{ota_branch(version, 'beta' if 'beta' in branch else 'stable', platform)}.")
-    if major_of(version) >= 4 and branch == "ota":
-        raise SystemExit(f"[-] v{version} is another major version than the v3 releases on ota (it runs on the "
-                         "Linux 6.18 system only): not published there. Its branch is ota4 "
-                         "(with --v4-pointer-branch ota).")
-    if major_of(version) < 4 and branch == "ota4":
-        raise SystemExit(f"[-] v{version} is no v4 release: not on ota4.")
-
-
 def main():
     parser = argparse.ArgumentParser(description="Package and deploy Harmony OTA assets")
     parser.add_argument("--version", "-v", help="Release version (default: from VERSION file)")
     parser.add_argument("--push", "-p", action="store_true", help="Push to git remote OTA branch")
     parser.add_argument("--remote", "-r", default="", help="Remote git URL (e.g. git@github.com:iranl/harmony-ng.git)")
-    parser.add_argument("--branch", "-b", default="",
-                        help="Target branch (default: ota4 for v4 and later, ota for v3; ota-beta with --channel beta; "
-                             "a v4-time64 build: ota4-time64, ota-beta-time64)")
-    parser.add_argument("--v4-pointer-branch", default="",
-                        help="v4 release: also write VERSION_V4 and v4/VERSION onto this v3 branch (e.g. ota); "
-                             "ignored for an older release")
+    parser.add_argument("--branch", "-b", default="ota", help="Target branch (default: ota)")
     parser.add_argument("--require-signature", action="store_true",
                         help="Fail when OTA_SIGNING_KEY is not set (release workflow)")
     parser.add_argument("--channel", choices=("stable", "beta"), default="stable",
-                        help="stable (branch ota4, v3: ota) or beta (pre-releases and drafts, branch ota-beta): "
+                        help="stable (branch ota) or beta (pre-releases and drafts, branch ota-beta): "
                              "written to release.json")
     parser.add_argument("--install-tool-only", action="store_true",
                         help="Hubs show this release but install it only with the release bundle "
@@ -615,33 +496,16 @@ def main():
 
     if args.promote:
         ver = promote_staging(args.promote, STAGING_DIR)
-        platform = json.loads((STAGING_DIR / "manifest.json").read_text(encoding="utf-8")).get("platform", "v4")
-        args.branch = args.branch or ota_branch(ver, platform=platform)
-        check_ota_branch(ver, args.branch, platform)
         # an older draft or pre-release published later must not replace a newer stable release
         current = branch_version(args.remote, args.branch) if args.remote else ""
         if current and version_tuple(ver)[:1] != version_tuple(current)[:1]:
-            # another major version has a branch of its own (3 and 4 are told apart by
-            # check_ota_branch; this guards ota4 against a later major version)
+            # another major version has a branch of its own (v4: ota4)
             raise SystemExit(f"[-] {args.branch} holds v{current}: v{ver} is another major version, not promoted.")
         if current and version_tuple(ver) <= version_tuple(current):
             print(f"[*] {args.branch} holds v{current}: v{ver} is not newer, not promoted.")
-            # a re-run after the pointer push failed: the release is there, the pointer may not be
-            if version_tuple(ver) == version_tuple(current):
-                if args.v4_pointer_branch and major_of(ver) >= 4 and args.branch == "ota4":
-                    publish_v4_pointer(ver, args.remote, args.v4_pointer_branch)
-                publish_time64_pointer(ver, args.remote, args.branch)
             return
     else:
-        ver = (args.version or (VERSION_FILE.read_text().strip() if VERSION_FILE.exists() else "1.3.0")).lstrip("v")
-        platform = build_platform() if major_of(ver) >= 4 else "v4"
-        args.branch = args.branch or ota_branch(ver, args.channel, platform)
-        check_ota_branch(ver, args.branch, platform)
-        if (args.push or args.remote) and major_of(ver) < 4:
-            # this tree's binaries link the 6.18 root file system's C library: a v3 Hub installing
-            # them loses hub_daemon (v3 releases come from a v3 tree)
-            raise SystemExit(f"[-] v{ver}: this tree builds the Linux 6.18 system (v4 and later) only. Nothing was "
-                             "packaged or pushed.")
+        ver = args.version or (VERSION_FILE.read_text().strip() if VERSION_FILE.exists() else "1.3.0")
         package_ota(STAGING_DIR, ver, ota_installable=not args.install_tool_only, channel=args.channel)
         if not sign_manifest(STAGING_DIR, args.require_signature):
             sys.exit(1)
@@ -654,10 +518,6 @@ def main():
 
     if args.push or args.remote:
         push_to_ota_branch(STAGING_DIR, ver, remote_url=args.remote or None, branch=args.branch)
-        if args.v4_pointer_branch and args.remote and major_of(ver) >= 4 and args.branch == "ota4":
-            publish_v4_pointer(ver, args.remote, args.v4_pointer_branch)
-        if args.remote:
-            publish_time64_pointer(ver, args.remote, args.branch)
 
 if __name__ == "__main__":
     main()

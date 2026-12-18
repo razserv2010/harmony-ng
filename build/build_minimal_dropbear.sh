@@ -1,8 +1,7 @@
 #!/bin/bash
-# Minimal Hub dropbearmulti (dropbear dropbearkey scp). Hub SSH uses Ed25519 keys (and
-# falls back to the factory unitid password only when no Ed25519 key is present):
-# curve25519 key exchange, chacha20-poly1305 (its own MAC, so no HMAC), no RSA/DSS/ECDSA/DH
-# (so no bignum code), no forwarding.
+# Minimal Hub dropbearmulti (dropbear dropbearkey scp). Hub SSH takes Ed25519 keys only and
+# OpenSSH clients only: curve25519 key exchange, chacha20-poly1305 (its own MAC, so no HMAC),
+# no RSA/DSS/ECDSA/DH (so no bignum code), no passwords, no forwarding.
 # Static: the toolchain (uClibc-ng) and the stock uClibc 0.9.30 differ in ABI (sigset_t is 16 vs
 # 128 bytes), so a dynamic build against the Hub's /lib overruns every sigset_t and segfaults.
 set -euo pipefail
@@ -15,9 +14,7 @@ DB_VERSION="2026.94"
 DB_SHA256="e098034a843699200c8c977a991fff73159735bf795d5f72ef672c41a6b1ae81"
 BUILD_DIR="$DB_DIR/dropbear-$DB_VERSION"
 
-mkdir -p "$DB_DIR"
 cd "$DB_DIR"
-[ -f "dropbear-$DB_VERSION.tar.bz2" ] || curl -fsSLO "https://matt.ucc.asn.au/dropbear/releases/dropbear-$DB_VERSION.tar.bz2"
 # the tarball is checked on every build, not only the first unpack
 echo "$DB_SHA256  dropbear-$DB_VERSION.tar.bz2" | sha256sum -c -
 if [ ! -d "$BUILD_DIR" ]; then
@@ -26,12 +23,7 @@ fi
 
 cd "$BUILD_DIR"
 
-if [ "${TOOLCHAIN_VER:-}" = "2017.05" ]; then
-    TC_CANDIDATES="$REPO_ROOT/build/toolchains/mips32--uclibc--stable"
-else
-    TC_CANDIDATES="$REPO_ROOT/build/toolchains/mips32--uclibc--stable-2026.08-1"
-fi
-for t in $TC_CANDIDATES; do
+for t in "$REPO_ROOT/build/toolchains"/mips32--uclibc--stable*; do
     if [ -d "$t/bin" ]; then
         export PATH="$t/bin:$PATH"
         break
@@ -74,7 +66,7 @@ cat << 'EOF' > localoptions.h
 #define DROPBEAR_SFTPSERVER 0
 #define DO_MOTD 0
 #define DO_HOST_LOOKUP 0
-#define DROPBEAR_SVR_PASSWORD_AUTH 1
+#define DROPBEAR_SVR_PASSWORD_AUTH 0
 #define DROPBEAR_SVR_PUBKEY_AUTH 1
 EOF
 
@@ -86,8 +78,7 @@ export AR="mips-buildroot-linux-uclibc-gcc-ar" RANLIB="mips-buildroot-linux-ucli
 # --disable-harden below drops PIE and relro (size); its other flags are kept here.
 # No -mno-abicalls: mixed with the PIC static libc, scp -t segfaults on the Hub (-13 KB only).
 CFLAGS="-D_FORTIFY_SOURCE=2 -fno-strict-overflow -Wno-pointer-sign -Os -flto -fno-unwind-tables -fno-asynchronous-unwind-tables -ffunction-sections -fdata-sections"
-# shared uClibc-ng, for the Linux 6.18 root file system (build/build_rootfs6.sh)
-LDFLAGS="-Os -flto -Wl,--gc-sections -Wl,-z,norelro -Wl,--build-id=none -Wl,--hash-style=sysv"
+LDFLAGS="-Os -flto -static -Wl,--gc-sections -Wl,-z,norelro -Wl,--build-id=none -Wl,--hash-style=sysv"
 
 # syslog stays on (about 3 KB): the Hub runs syslogd, and a refused key or a missing host key
 # would otherwise leave no trace there
@@ -111,5 +102,3 @@ make -j"$(nproc)" PROGRAMS="dropbear dropbearkey scp" MULTI=1
 echo "=== RESULT DROPBEARMULTI ==="
 ls -l dropbearmulti
 mips-buildroot-linux-uclibc-size dropbearmulti
-mkdir -p "$REPO_ROOT/build/output/kernel6/bin"
-cp dropbearmulti "$REPO_ROOT/build/output/kernel6/bin/"

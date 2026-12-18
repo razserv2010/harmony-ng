@@ -24,15 +24,6 @@
 
 set -e
 
-case "$(uname -r 2>/dev/null || true)" in
-    [5-9].*|[1-9][0-9].*)
-        echo "[-] Error: factory_reset.sh cannot revert a Linux 6.18 Hub to stock firmware." >&2
-        echo "    Use tools/rollback_kernel6.py over SSH with your pre-switch backup:" >&2
-        echo "    python tools/rollback_kernel6.py <hub-ip> <backup-dir>" >&2
-        exit 1
-        ;;
-esac
-
 CONFIRMED=""
 REBOOT=1
 for _arg in "$@"; do
@@ -206,6 +197,9 @@ say "[*] Restoring stock daemon permissions..."
 chmod +x /usr/bin/watchdog /opt/luaworks/luaworks /usr/bin/hal /usr/sbin/bluetoothd /usr/bin/dbus-daemon 2>/dev/null || true
 
 say "[*] Removing harmony-ng files, settings and keys..."
+# the flush tool lives in /data/harmony/bin, removed below: keep a copy in RAM for the end
+cp -f /data/harmony/bin/hub_util /tmp/hub_sync 2>/dev/null || true
+chmod 755 /tmp/hub_sync 2>/dev/null || true
 rm -rf /data/harmony /data/harmony-backups /data/preserved_config /cache/www /cache/icons.tar.gz \
        /cache/*.log /cache/crashlog-*.json 2>/dev/null || true
 rm -f /data/rf_pair_test /data/test_hub_tx /data/hub_rf 2>/dev/null || true
@@ -237,8 +231,9 @@ rm -f /data/dropbearmulti 2>/dev/null || true
 stock_umount
 
 say "[*] Syncing filesystems..."
+# the Hub has no plain "sync": hub_sync (hub_util run under that name), then BusyBox
 flush_fs() {
-    /cache/bin/busybox sync 2>/dev/null || sync 2>/dev/null || true
+    /tmp/hub_sync 2>/dev/null || /cache/bin/busybox sync 2>/dev/null || sync 2>/dev/null || true
 }
 flush_fs
 sleep 2

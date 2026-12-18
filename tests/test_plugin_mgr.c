@@ -9,9 +9,6 @@
 #include <sys/wait.h>
 #include <pthread.h>
 #include <time.h>
-#include <sys/socket.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
 
 #include "../payload/source/plugin_mgr.h"
 #include "../payload/source/cJSON.h"
@@ -79,9 +76,7 @@ static int installed_field(const char *id, const char *field) {
     return v;
 }
 
-/* gone, a zombie of another parent, or being reaped right now: the parent of a stopped helper
- * is init, which reaps it at its own time, and while it does the stat reads state X, or the
- * read fails once the entry goes (both were taken for "still running") */
+/* gone, or a zombie of another parent */
 static int pid_gone(pid_t pid) {
     if (kill(pid, 0) != 0) return 1;
     char path[64], st[256];
@@ -91,8 +86,7 @@ static int pid_gone(pid_t pid) {
     int ok = fgets(st, sizeof(st), f) != NULL;
     fclose(f);
     const char *p = ok ? strrchr(st, ')') : NULL;
-    if (!p || p[1] != ' ') return 1;
-    return p[2] == 'Z' || p[2] == 'X' || p[2] == 'x';
+    return p && p[1] == ' ' && p[2] == 'Z';
 }
 
 static pid_t read_pid(const char *path) {
@@ -104,26 +98,6 @@ static pid_t read_pid(const char *path) {
             fclose(f);
         }
         if (pid > 1) return (pid_t)pid;
-        usleep(20000);
-    }
-    return 0;
-}
-
-/* 1 once something accepts on 127.0.0.1:port (up to 15 s): a python3 -m http.server started in
- * the background took more than the fixed 0.5 s the checks waited on a loaded machine, and the
- * install then failed with "connection refused" */
-static int wait_port(int port) {
-    for (int i = 0; i < 750; i++) {
-        int fd = socket(AF_INET, SOCK_STREAM, 0);
-        if (fd < 0) return 0;
-        struct sockaddr_in a;
-        memset(&a, 0, sizeof(a));
-        a.sin_family = AF_INET;
-        a.sin_port = htons((unsigned short)port);
-        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-        int ok = connect(fd, (struct sockaddr *)&a, sizeof(a)) == 0;
-        close(fd);
-        if (ok) return 1;
         usleep(20000);
     }
     return 0;
@@ -199,9 +173,6 @@ int main(void) {
         { "{\"id\": \"ok\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"device_definition\": {\"default_commands\": [{\"name\": \"H\", \"irKeyCode\": \"\"}]}}", "irKeyCode" },
         { "{\"id\": \"ok\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"device_definition\": {\"default_commands\": [{\"name\": \"H\", \"irWhen\": \"a b\"}]}}", "irWhen" },
         { "{\"id\": \"ok\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"device_definition\": {\"default_commands\": [{\"name\": \"H\", \"irWhen\": true}]}}", "irWhen" },
-        { "{\"id\": \"ok\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"device_definition\": {\"optional_commands\": [{\"name\": \"L\", \"range\": [100, 1]}]}}", "range" },
-        { "{\"id\": \"ok\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"device_definition\": {\"optional_commands\": [{\"name\": \"H\", \"irKeyCode\": \"\"}]}}", "irKeyCode" },
-        { "{\"id\": \"ok\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"device_definition\": {\"optional_commands\": [{\"name\": \"H\", \"irWhen\": \"a b\"}]}}", "irWhen" },
         { "{\"id\": \"ok\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"requires_libs\": \"libbearssl.so.0\"}", "must be an array" },
         { "{\"id\": \"ok\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"requires_libs\": [\"../lib/x.so\"]}", "bad library name" },
         { "{\"id\": \"ok\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"requires_libs\": [\"libnope.so.0\"]}", "does not have" },
@@ -215,16 +186,6 @@ int main(void) {
             fprintf(stderr, "manifest %zu: rc=%d err=%s\n", i, rc, err);
             assert(0);
         }
-    }
-    /* a manifest over the 32 KB cap is named as such, not as a missing one */
-    make_src("ok", "1", "exec sleep 300");
-    sh("{ printf '{\"id\": \"ok\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"pad\": \"'; "
-       "i=0; while [ $i -lt 33 ]; do printf '%01024d' 0; i=$((i+1)); done; printf '\"}'; } > " SRC "/manifest.json");
-    pack("/tmp/test_bad.tar.gz");
-    rc = plugin_mgr_install_archive("/tmp/test_bad.tar.gz", NULL, err, sizeof(err));
-    if (rc != -1 || !strstr(err, "larger than 32 KB")) {
-        fprintf(stderr, "large manifest: rc=%d err=%s\n", rc, err);
-        assert(0);
     }
     assert(access(ROOT "/plugins/ok", F_OK) != 0);
     unlink("/tmp/test_bad.tar.gz");
@@ -245,21 +206,6 @@ int main(void) {
     unlink("/tmp/test_iralt.tar.gz");
     printf("[+] default_commands with irKeyCode and irWhen: installed.\n");
 
-    /* Valid optional_commands with range, irKeyCode and irWhen are accepted */
-    make_src("optcmd", "1", "exec sleep 300");
-    write_file(SRC "/manifest.json",
-               "{\"id\": \"optcmd\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"device_definition\": {"
-               "\"config_fields\": [{\"key\": \"hdmi_via_ir\", \"type\": \"boolean\"}], \"optional_commands\": ["
-               "{\"name\": \"Optical\", \"keyCode\": \"PLUGIN:optcmd:KEY_OPTICAL\", \"range\": [0, 10],"
-               " \"irKeyCode\": \"G:GoVideoO1 32 Bit:()(0xE0E07D82)():3\", \"irWhen\": \"hdmi_via_ir\"}]}}", 0);
-    pack("/tmp/test_optcmd.tar.gz");
-    rc = plugin_mgr_install_archive("/tmp/test_optcmd.tar.gz", NULL, err, sizeof(err));
-    if (rc != 0) fprintf(stderr, "optcmd install: rc=%d err=%s\n", rc, err);
-    assert(rc == 0);
-    plugin_mgr_uninstall("optcmd");
-    unlink("/tmp/test_optcmd.tar.gz");
-    printf("[+] optional_commands with range, irKeyCode and irWhen: installed.\n");
-
     /* A library the Hub has (HARMONY_PLUGIN_LIB_DIR) is accepted */
     sh("mkdir -p " ROOT "/lib && : > " ROOT "/lib/libok.so.0");
     make_src("libuser", "1", "exec sleep 300");
@@ -273,37 +219,6 @@ int main(void) {
     unlink("/tmp/test_libuser.tar.gz");
     sh("rm -rf " ROOT "/lib");
     printf("[+] requires_libs with a library the Hub has: installed.\n");
-
-    /* A plugin's C-library ABI must match the Hub's (uClibc-ng 1.0.59 breaks the 1.0.24 ABI).
-     * The host build is platform "v4" (no __UCLIBC_USE_TIME64__). */
-    make_src("abimismatch", "1", "exec sleep 300");
-    write_file(SRC "/manifest.json",
-               "{\"id\": \"abimismatch\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"platform\": \"v4-time64\"}", 0);
-    pack("/tmp/test_abi.tar.gz");
-    rc = plugin_mgr_install_archive("/tmp/test_abi.tar.gz", NULL, err, sizeof(err));
-    assert(rc == -1 && strstr(err, "platform"));
-    assert(access(ROOT "/plugins/abimismatch", F_OK) != 0);
-    make_src("abimatch", "1", "exec sleep 300");  /* no platform field: v4 */
-    pack("/tmp/test_abi.tar.gz");
-    rc = plugin_mgr_install_archive("/tmp/test_abi.tar.gz", NULL, err, sizeof(err));
-    if (rc != 0) fprintf(stderr, "platform match install: rc=%d err=%s\n", rc, err);
-    assert(rc == 0);
-    /* installed, then its manifest changed on disk (a plugin of the other platform left over
-     * from before an OTA): it is not started */
-    plugin_mgr_stop("abimatch");
-    write_file(ROOT "/plugins/abimatch/manifest.json",
-               "{\"id\": \"abimatch\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"platform\": \"v4-time64\"}", 0);
-    assert(plugin_mgr_start("abimatch") != 0);
-    plugin_mgr_uninstall("abimatch");
-    make_src("abiany", "1", "exec sleep 300");  /* a shell-only plugin: every platform */
-    write_file(SRC "/manifest.json",
-               "{\"id\": \"abiany\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"platform\": \"any\"}", 0);
-    pack("/tmp/test_abi.tar.gz");
-    rc = plugin_mgr_install_archive("/tmp/test_abi.tar.gz", NULL, err, sizeof(err));
-    assert(rc == 0);
-    plugin_mgr_uninstall("abiany");
-    unlink("/tmp/test_abi.tar.gz");
-    printf("[+] Plugin platform gate: other platform refused at install and start, matching one installed.\n");
 
     /* 3. Archives that write outside the unpack directory, or link, are refused before the
      * unpack. Python writes the entries: tar drops '../' when it packs. A hard link is
@@ -561,61 +476,11 @@ int main(void) {
     for (int i = 0; i < 100 && plugin_mgr_is_running("forky"); i++) usleep(20000);
     assert(!pid_gone(daemonized));
     assert(plugin_mgr_uninstall("forky") == 0);
-    /* the sweep sends its SIGTERM at once; a missed copy would sleep 303 s, so a 10 s wait
-     * for a loaded machine still catches a miss */
-    for (int i = 0; i < 500 && !pid_gone(daemonized); i++) usleep(20000);
+    for (int i = 0; i < 100 && !pid_gone(daemonized); i++) usleep(20000);
     assert(pid_gone(daemonized));
     unlink("/tmp/test_forky.tar.gz");
     unlink("/tmp/test_forky_child");
     printf("[+] Helpers of a dead leader and a daemonized copy are stopped; ramfs /tmp read from meminfo.\n");
-
-    /* 15c2. A daemonized copy inside an exec when the uninstall sweeps: its environ reads as
-     * empty for that moment, and the sweep took it for no plugin. Helpers that exec
-     * themselves without end spend about a fifth of their time there; without the second
-     * read of an empty environ about one in seven of them was left running. */
-    make_src("execy", "1", "L='exec sh -c \"$0\" \"$0\"'\n"
-             "for i in 1 2 3 4 5 6 7 8; do setsid sh -c \"$L\" \"$L\" </dev/null >/dev/null 2>&1 & echo $! >> /tmp/test_execy_children; done\n"
-             "echo end >> /tmp/test_execy_children\nexit 0");
-    pack("/tmp/test_execy.tar.gz");
-    int execy_left = 0;
-    for (int round = 0; round < 5; round++) {
-        unlink("/tmp/test_execy_children");
-        assert(plugin_mgr_install_archive("/tmp/test_execy.tar.gz", NULL, err, sizeof(err)) == 0);
-        pid_t kids[8];
-        int n_kids = 0, done = 0;
-        for (int i = 0; i < 500 && !done; i++) {
-            FILE *f = fopen("/tmp/test_execy_children", "r");
-            char line[32];
-            n_kids = 0;
-            while (f && fgets(line, sizeof(line), f)) {
-                if (line[0] == 'e') done = 1;
-                else if (n_kids < 8) kids[n_kids++] = (pid_t)atoi(line);
-            }
-            if (f) fclose(f);
-            if (!done) usleep(20000);
-        }
-        assert(done && n_kids == 8);
-        for (int i = 0; i < 500 && plugin_mgr_is_running("execy"); i++) usleep(20000);
-        assert(plugin_mgr_uninstall("execy") == 0);
-        for (int k = 0; k < n_kids; k++) {
-            /* the tick empties the leftover table (32 places) of the helpers that went: a full
-             * one SIGKILLs at once, which cut the EXIT trap of 15g short */
-            for (int i = 0; i < 500 && !pid_gone(kids[k]); i++) {
-                plugin_mgr_tick();
-                usleep(20000);
-            }
-            if (!pid_gone(kids[k])) {
-                fprintf(stderr, "round %d: helper %d inside an exec was left running\n", round, (int)kids[k]);
-                execy_left++;
-                kill(kids[k], SIGKILL);
-            }
-        }
-        plugin_mgr_tick();
-    }
-    unlink("/tmp/test_execy.tar.gz");
-    unlink("/tmp/test_execy_children");
-    assert(execy_left == 0);
-    printf("[+] Daemonized copies caught inside an exec are stopped by the uninstall (40 of 40).\n");
 
     /* 15d. An entrypoint with a dot name (the copy skips those) is refused; v1 stays */
     make_src("dotty", "1", "exec sleep 304");
@@ -856,20 +721,14 @@ int main(void) {
     printf("[+] Uninstall removes plugin, data and log; unknown id refused.\n");
 
     /* 19. Dev install from raw files over HTTP; pull installs it again from the same URL */
-    sh("rm -rf /tmp/test_dev_src && mkdir -p /tmp/test_dev_src/bin /tmp/test_dev_src/sub /tmp/test_dev_src/big");
+    sh("rm -rf /tmp/test_dev_src && mkdir -p /tmp/test_dev_src/bin /tmp/test_dev_src/sub");
     write_file("/tmp/test_dev_src/manifest.json",
                "{\"id\": \"test-dev-plug\", \"name\": \"Dev Test Plugin\", \"version\": \"2.0.0\","
                " \"entrypoint\": \"bin/drv\", \"files\": [\"manifest.json\", \"bin/drv\", \"sub/helper.sh\"]}\n", 0);
     write_file("/tmp/test_dev_src/bin/drv", "#!/bin/sh\nexec sleep 300\n", 1);
     write_file("/tmp/test_dev_src/sub/helper.sh", "#!/bin/sh\necho helper\n", 1);
     sh("python3 -m http.server 9988 --directory /tmp/test_dev_src >/dev/null 2>&1 & echo $! > /tmp/test_http_pid");
-    assert(wait_port(9988));
-    /* a manifest over 32 KB (the download allows more) is named as such */
-    sh("{ printf '{\"id\": \"big\", \"version\": \"1\", \"entrypoint\": \"bin/drv\", \"pad\": \"'; "
-       "i=0; while [ $i -lt 33 ]; do printf '%01024d' 0; i=$((i+1)); done; printf '\"}'; } > /tmp/test_dev_src/big/manifest.json");
-    rc = plugin_mgr_install_dev_raw("http://127.0.0.1:9988/big/manifest.json", err, sizeof(err));
-    if (rc != -1 || !strstr(err, "larger than 32 KB")) fprintf(stderr, "dev large manifest: rc=%d err=%s\n", rc, err);
-    assert(rc == -1 && strstr(err, "larger than 32 KB"));
+    usleep(500000);
     rc = plugin_mgr_install_dev_raw("http://127.0.0.1:9988/manifest.json", err, sizeof(err));
     int rc_pull = plugin_mgr_pull("test-dev-plug", err, sizeof(err));
     sh("kill -9 $(cat /tmp/test_http_pid 2>/dev/null) 2>/dev/null; rm -f /tmp/test_http_pid");
@@ -908,7 +767,7 @@ int main(void) {
                "[\"http://127.0.0.1:9990/a.json\", \"http://127.0.0.1:9990/b.json\"]\n", 0);
     unlink(RUN "/marketplace_cache.json");
     sh("python3 -m http.server 9990 --directory /tmp/test_repo_srv >/dev/null 2>&1 & echo $! > /tmp/test_http_pid");
-    assert(wait_port(9990));
+    usleep(500000);
     int rc_twin = plugin_mgr_install_from_url("http://127.0.0.1:9990/b.tar.gz", NULL, err, sizeof(err));
     int had_b = manifest_has("twin", "1.0.0");
     int rc_twin_pull = plugin_mgr_pull("twin", err, sizeof(err));
@@ -946,7 +805,7 @@ int main(void) {
     char good_sha[65];
     file_sha("/tmp/test_sha_srv/p.tar.gz", good_sha);
     sh("python3 -m http.server 9989 --directory /tmp/test_sha_srv >/dev/null 2>&1 & echo $! > /tmp/test_http_pid");
-    assert(wait_port(9989));
+    usleep(500000);
     rc = plugin_mgr_install_from_url("http://127.0.0.1:9989/p.tar.gz",
                                      "0000000000000000000000000000000000000000000000000000000000000000", err, sizeof(err));
     int rc_good = plugin_mgr_install_from_url("http://127.0.0.1:9989/p.tar.gz", good_sha, err, sizeof(err));

@@ -124,8 +124,8 @@ export class HarmonyAppActivitiesView extends HarmonyAppActivitiesState {
       iconSvg: getActivityIconSvg(curAct.icon, curAct.type, 18),
       availableDevices: this.inventory.devices || [],
       commandsMap: this.deviceCommandsMap,
-      onSendCommand: async (devId, cmd, action, opts = {}) => {
-        await this.client.sendCommand(devId, cmd, action, { live: true, ...opts });
+      onSendCommand: async (devId, cmd, action) => {
+        await this.client.sendCommand(devId, cmd, action, { live: true });
       }
     });
   }
@@ -190,7 +190,7 @@ export class HarmonyAppActivitiesView extends HarmonyAppActivitiesState {
 
     try {
       const status = await this.client.request('/api/status').catch(() => null);
-      if (fwEl) fwEl.textContent = (status && status.firmware) || '-';
+      if (fwEl) fwEl.textContent = 'Linux 2.6.31 (4.15.600)';
       if (status && status.uptime_sec !== undefined) {
         const sec = Number(status.uptime_sec) || 0;
         const days = Math.floor(sec / 86400);

@@ -1,8 +1,6 @@
 /* Going back one screen, by the Back key or a left-to-right swipe. Screens have no
  * Back rows: a confirmation goes back to its page, a Settings page to the categories, the
- * categories and the activity screen to home, the number pad and the gesture screen to the
- * activity screen, and the
- * device browser up a level. */
+ * categories and the activity screen to home, and the device browser up a level. */
 #include "remote_ui.h"
 #include "remote_rf.h"
 #include "remote_transition.h"
@@ -17,13 +15,6 @@ static bool go_back(void) {
         case VIEW_DEVICES:
             g_current_view = VIEW_ACTIVITIES;
             home_select_running();
-            return true;
-        case VIEW_FAVORITES:
-            if (!numpad_open()) g_current_view = VIEW_DEVICES;
-            return true;
-        case VIEW_NUMPAD:
-        case VIEW_GESTURES:
-            g_current_view = VIEW_DEVICES;
             return true;
         case VIEW_PAIRING:
             if (g_unpair_confirm_active) {
@@ -44,6 +35,12 @@ static bool go_back(void) {
                 bool was_suspend = g_settings_subview == SETTINGS_VIEW_SUSPEND;
                 g_settings_subview = was_suspend ? SETTINGS_VIEW_POWER : SETTINGS_VIEW_SYSTEM;
                 g_selected_sub_item = was_suspend ? SETTINGS_POWER_SUSPEND_ITEM : (was_reboot ? 1 : 2);
+            } else if (g_settings_subview == SETTINGS_VIEW_THEME_SCHEDULE) {
+                g_settings_subview = SETTINGS_VIEW_TEXT;
+                g_selected_sub_item = 2;
+            } else if (g_settings_subview == SETTINGS_VIEW_TEXT) {
+                g_settings_subview = SETTINGS_VIEW_DISPLAY;
+                g_selected_sub_item = 5;
             } else if (g_settings_subview != SETTINGS_VIEW_CATEGORIES) {
                 g_selected_category = (int)g_settings_subview - SETTINGS_VIEW_ACTIVITIES;
                 g_settings_subview = SETTINGS_VIEW_CATEGORIES;

@@ -3,34 +3,6 @@ import { HarmonyClientActivitiesDevices } from './api_activities_devices.js';
 import { createAppToken, revokeAppToken, loginFields, finishReplace } from '../app_token.js';
 import { saveHub, getSavedHubs } from '../storage.js';
 
-// POST /api/commands-batch takes a body of at most 64 KB (HTTP_BODY_MAX, http_server.c): a long
-// list (an air conditioner file has hundreds of codes) goes in pieces of about 60 KB. Stops at
-// the first piece the Hub refuses (also with an HTTP error, which request() throws); count is
-// what was saved before it, error the Hub's reason.
-export async function postBatchPieces(commands, post, limit = 60000) {
-  const enc = new TextEncoder();
-  const pieces = [];
-  let cur = [], size = 0;
-  for (const c of commands) {
-    const n = enc.encode(JSON.stringify(c)).length + 1;
-    if (cur.length && size + n > limit) { pieces.push(cur); cur = []; size = 0; }
-    cur.push(c);
-    size += n;
-  }
-  if (cur.length) pieces.push(cur);
-  let count = 0, res = { ok: true };
-  for (const piece of pieces) {
-    try {
-      res = await post(piece);
-    } catch (err) {
-      return { ok: false, count, error: err.message, status: err.status };
-    }
-    if (!res || !res.ok) return { ...(res || {}), ok: false, count };
-    count += Number(res.count) || piece.length;
-  }
-  return { ...res, ok: true, count };
-}
-
 export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
   /* Homatics B25 / Physical BT Remote Mapping */
   async getRemoteMappings() {
@@ -58,14 +30,7 @@ export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
     return this.postJson(`/api/rf-mapping-save?slot=${slot}`, data);
   }
 
-  async copyRFMapping(fromSlot, toSlot, opts = null) {
-    if (opts && typeof opts === 'object') {
-      return this.postJson(`/api/rf-mapping-copy?from=${fromSlot}&to=${toSlot}`, {
-        from: fromSlot,
-        to: toSlot,
-        ...opts,
-      });
-    }
+  async copyRFMapping(fromSlot, toSlot) {
     return this.request(`/api/rf-mapping-copy?from=${fromSlot}&to=${toSlot}`, { method: 'POST' });
   }
 
@@ -152,11 +117,8 @@ export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
      its own transport keeps it */
   withCommandTransport(data) {
     const ct = this.commandTransport;
-    if (!ct || !data || String(data.deviceId) !== String(ct.deviceId)) return data;
-    const out = { ...data };
-    if (!out.transport && ct.transport) out.transport = ct.transport;
-    if ((out.transport === 'plugin' || ct.transport === 'plugin') && !out.plugin && ct.plugin) out.plugin = ct.plugin;
-    return out;
+    if (!ct || !data || data.transport || String(data.deviceId) !== String(ct.deviceId)) return data;
+    return { ...data, transport: ct.transport };
   }
 
   // config goes as one JSON field: copied flat on top, a config key named like a device field
@@ -167,9 +129,6 @@ export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
     const payload = { ...data };
     if (data.config && typeof data.config === 'object') {
       payload.config = JSON.stringify(data.config);
-    }
-    if (data.plugins && typeof data.plugins === 'object') {
-      payload.plugins = JSON.stringify(data.plugins);
     }
     if (data.commands && typeof data.commands === 'object') {
       payload.commands = JSON.stringify(data.commands);
@@ -182,9 +141,6 @@ export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
     if (data.config && typeof data.config === 'object') {
       payload.config = JSON.stringify(data.config);
     }
-    if (data.plugins && typeof data.plugins === 'object') {
-      payload.plugins = JSON.stringify(data.plugins);
-    }
     if (data.commands && typeof data.commands === 'object') {
       payload.commands = JSON.stringify(data.commands);
     }
@@ -195,24 +151,20 @@ export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
     return this.postForm(`/ir/delete-device?id=${encodeURIComponent(deviceId)}`, { deviceId, id: deviceId });
   }
 
-  // JSON: the sequences are arrays of steps, which a form post sent as "[object Object]"
-  // (the Hub kept the stored sequences)
   async saveDevicePower(data) {
-    return this.postJson('/ir/device-power', data);
+    return this.postForm('/ir/device-power', data);
   }
 
-  async deleteCommand(deviceId, command, opts = {}) {
-    const body = { deviceId, command };
-    if (opts && opts.commandId) body.commandId = String(opts.commandId);
-    if (opts && opts.transport) body.transport = String(opts.transport);
-    if (opts && opts.plugin) body.plugin = String(opts.plugin);
-    return this.postForm('/ir/delete-command', body);
+  async deleteCommand(deviceId, command) {
+    return this.postForm('/ir/delete-command', { deviceId, command });
   }
 
   async saveBatchCommands(deviceId, commands) {
-    const list = (commands || []).map(c => this.withCommandTransport({ ...c, deviceId }))
-      .map(({ deviceId: _d, ...c }) => c);
-    return postBatchPieces(list, cmds => this.postJson('/api/commands-batch', { deviceId: String(deviceId), commands: cmds }));
+    const list = (commands || []).map(c => this.withCommandTransport({ ...c, deviceId }));
+    return this.postJson('/api/commands-batch', {
+      deviceId: String(deviceId),
+      commands: list.map(({ deviceId: _d, ...c }) => c)
+    });
   }
 
   /* Bulk IR Lab */
@@ -301,24 +253,12 @@ export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
       gateway: data.gateway || '',
       mac: data.mac || '',
       ifconfig: data.ifconfig || '',
-      config: data.config || null,
-      wifi_usb_adapter: data.wifi_usb_adapter === true,
-      // null: a Hub that keeps no fallback networks (older firmware)
-      wifi_fallbacks: Array.isArray(data.wifi_fallbacks) ? data.wifi_fallbacks : null
+      config: data.config || null
     };
   }
 
   async saveEthernet(data) {
     return this.postForm('/ethernet', data);
-  }
-
-  /* Data and cache on a USB stick: state, and scan|setup|disable (background job) */
-  async getUsbStorage() {
-    return this.request('/api/usb-storage');
-  }
-
-  async usbStorageAction(action, extra = {}) {
-    return this.postJson('/api/usb-storage', { action, ...extra });
   }
 
   async scanWifi() {
@@ -329,14 +269,8 @@ export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
     return this.postForm('/api/wifi-test', data);
   }
 
-  /* a stored fallback network out of both wpa_supplicant files */
-  async forgetWifi(ssid) {
-    return this.postJson('/api/wifi-forget', { ssid });
-  }
-
   async saveWifi(data) {
-    // the Hub tests the network first when applying: up to about 15 s
-    return this.postForm('/wifi', data, { timeout: 45000 });
+    return this.postForm('/wifi', data);
   }
 
   /* Backup & Restore */
@@ -379,8 +313,7 @@ export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
       cacheUsedMb,
       totalCombinedFreeMb,
       totalCombinedMb,
-      // one file system for data and cache (Linux 6.18 system): cache_* are 0
-      output: `Data: ${freeMb}MB free (${totalMb}MB)` + (data.cache_total_kb ? ` | Cache: ${cacheFreeMb}MB free (${cacheTotalMb}MB)` : '')
+      output: `Data: ${freeMb}MB free (${totalMb}MB) | Cache: ${cacheFreeMb}MB free (${cacheTotalMb}MB)`
     };
   }
 
@@ -432,6 +365,10 @@ export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
     return this.saveSystemAction('reboot');
   }
 
+  async cleanStockResources() {
+    return this.saveSystemAction('clean_stock_resources', { confirm: 'EMPTY' });
+  }
+
   async getUpdateStatus() {
     return this.request('/api/update-status');
   }
@@ -445,14 +382,8 @@ export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
     });
   }
 
-  /* channel: "stable" | "beta" | "nightly", or a request body such as { channel: 'pr', pr: 317 } */
   async setUpdateChannel(channel) {
-    return this.postForm('/api/update-channel', typeof channel === 'object' && channel ? channel : { channel });
-  }
-
-  /* The published development builds of this Hub's platform (admin, authentication on) */
-  async getDevBuilds() {
-    return this.request('/api/update-dev-builds');
+    return this.postForm('/api/update-channel', { channel });
   }
 
   async applyUpdate(token = '', repo = '') {
@@ -477,10 +408,7 @@ export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
   }
 
   async deleteCustomIcon(id, type = 'activity') {
-    const qs = String(id).toLowerCase().endsWith('.png')
-      ? `filename=${encodeURIComponent(id)}`
-      : `id=${encodeURIComponent(id)}&type=${encodeURIComponent(type)}`;
-    return this.request(`/api/custom-icons?${qs}`, {
+    return this.request(`/api/custom-icons?id=${encodeURIComponent(id)}&type=${encodeURIComponent(type)}`, {
       method: 'DELETE'
     });
   }
@@ -506,13 +434,11 @@ export class HarmonyClientSystemRemotes extends HarmonyClientActivitiesDevices {
     return this.postJson('/api/settings', settings);
   }
 
-  /* one press, as a tap of a saved command: repeats is its N (a device's pressMinRepeats, 0 included); left out, 3 as for a device without one */
-  async sendDirectPronto(prontoHex, port = 7, repeats) {
-    const n = Number(repeats);
-    return this.postJson('/api/ir-send', { pronto: String(prontoHex), port: Number(port) || 7, ...(repeats != null && repeats !== '' && Number.isInteger(n) && n >= 0 ? { repeats: n } : {}) });
+  async sendDirectPronto(prontoHex, port = 7, repeats = 1) {
+    return this.postJson('/api/ir-send', { pronto: String(prontoHex), port: Number(port) || 7, repeats: Number(repeats) || 1 });
   }
 
-  async blastPronto(prontoHex, devId = null, port = 7, repeats) {
+  async blastPronto(prontoHex, devId = null, port = 7, repeats = 1) {
     return this.sendDirectPronto(prontoHex, port, repeats);
   }
 

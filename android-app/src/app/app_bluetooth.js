@@ -2,7 +2,6 @@ import { HarmonyClient } from '../api.js';
 import { getSavedHubs, saveHub, deleteHub, getActiveHub, setActiveHubId } from '../storage.js';
 import { RemoteEngine } from '../remote-engine.js';
 import { forgetBtHostFlow } from './bt_forget.js';
-import { btHostPagesRowHtml, readBtPages, samePages } from './bt_pages_ui.js';
 import {
   getHarmonyManufacturers,
   searchHarmonyManufacturers,
@@ -187,7 +186,6 @@ export class HarmonyAppBluetooth extends HarmonyAppLab {
               </select>
               <button type="button" class="btn btn-xs btn-secondary btn-bt-disconn" data-addr="${escapeHtml(h.addr)}" data-connected="${h.connected ? '1' : ''}">${h.connected ? t('disconnect') : t('connect')}</button>
             </div>
-            ${btHostPagesRowHtml(h)}
           </div>
         `;
         }).join('') : `<div class="muted mini">${t('no_paired_hosts_yet')}</div>`;
@@ -208,19 +206,6 @@ export class HarmonyAppBluetooth extends HarmonyAppLab {
           });
         });
 
-        /* A host's pages as checked in its row, or null when unchanged (or none checked) */
-        const changedPages = (addr) => {
-          const row = [...list.querySelectorAll('.bt-host-pages')].find(el => el.getAttribute('data-addr') === addr);
-          if (!row) return null;
-          const pages = readBtPages(row);
-          const was = (row.getAttribute('data-pages') || '').split(',').filter(Boolean);
-          if (!pages.length) {
-            showToast(t('bt_pages_none'), 'error');
-            return undefined;
-          }
-          return samePages(pages, was) ? null : pages;
-        };
-
         list.querySelectorAll('.btn-bt-disconn').forEach(b => {
           b.addEventListener('click', async () => {
             /* The button reads Connect or Disconnect; it used to disconnect in both cases */
@@ -228,30 +213,7 @@ export class HarmonyAppBluetooth extends HarmonyAppLab {
             if (b.getAttribute('data-connected')) {
               await this.client.disconnectBt(addr);
             } else {
-              const pages = changedPages(addr);
-              if (pages === undefined) return;
-              await this.client.connectBt(addr, pages);
-              if (pages) showToast(t('bt_pages_repair_hint'), 'info');
-            }
-            this.loadBtView();
-          });
-        });
-
-        /* A connected host takes new pages at once (what the Hub sends); one that is not
-           connected gets them with its next Connect */
-        list.querySelectorAll('.bt-host-pages input[data-bt-page]').forEach(cb => {
-          cb.addEventListener('change', async () => {
-            const row = cb.closest('.bt-host-pages');
-            const addr = row?.getAttribute('data-addr');
-            const host = hosts.find(x => x.addr === addr);
-            if (!host?.connected) return;
-            const pages = changedPages(addr);
-            if (!pages) return;
-            try {
-              await this.client.connectBt(addr, pages);
-              showToast(t('bt_pages_repair_hint'), 'info');
-            } catch (err) {
-              showToast(err.message, 'error');
+              await this.client.connectBt(addr);
             }
             this.loadBtView();
           });
@@ -281,7 +243,6 @@ export class HarmonyAppBluetooth extends HarmonyAppLab {
     const name = document.getElementById('btPairName')?.value || 'Harmony Keyboard';
     const target = document.getElementById('btPairTargetDev')?.value || '';
     const profile = document.getElementById('btPairProfile')?.value || 'keyboard';
-    const pages = readBtPages(document.getElementById('btPairPages'));
 
     const isPairing = btn && btn.classList.contains('btn-warning'); /* set while pairing; the label is translated */
     if (isPairing) {
@@ -301,13 +262,9 @@ export class HarmonyAppBluetooth extends HarmonyAppLab {
       alert(t("select_target_bt_pairing"));
       return;
     }
-    if (profile !== 'ps3' && !pages.length) {
-      alert(t('bt_pages_none'));
-      return;
-    }
     try {
       if (btn) btn.textContent = t('entering_pairing_mode');
-      await this.client.setBtPairing(true, name, target, profile, pages);
+      await this.client.setBtPairing(true, name, target, profile);
       const devObj = (this.inventory.devices || []).find(d => String(d.id) === String(target));
       if (profile === 'ps3') showToast(t('bt_discoverable_ps3'), 'success');
       else showToast(tf('hub_now_discoverable', { name: name, target: devObj ? devObj.name : target }), 'success');

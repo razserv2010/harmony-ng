@@ -46,9 +46,7 @@ from tools.harmony_hid import HarmonyHid, HUB_PID, usb_open_failure_message
 from tools.root_hub_usb import (
     build_payload,
     check_tcp_port,
-    STOCK_BUSYBOX_HINT,
-    HUB_BUSYBOX_LOOKUP,
-    stage_stock_busybox,
+    find_busybox_binary,
     find_hub_lan_ip,
     private_key_path,
     resolve_ssh_key,
@@ -70,8 +68,6 @@ def get_ssh_opts(priv_key_path: pathlib.Path | None, host: str) -> list[str]:
         *ssh_hostkeys.ssh_options(host),
         "-o", "LogLevel=ERROR",
         "-o", "ConnectTimeout=10",
-        "-o", "ServerAliveInterval=5",
-        "-o", "ServerAliveCountMax=3",
     ]
     if priv_key_path and priv_key_path.is_file():
         opts.extend(["-i", str(priv_key_path)])
@@ -169,17 +165,6 @@ def gain_root_over_usb(
         # Check Wi-Fi Status
         print("[*] Checking Hub Wi-Fi connection over USB HID...")
         wifi_status = hid.get_wifi_status()
-        if not wifi_status:
-            raise RuntimeError(
-                "Hub did not answer the Wi-Fi status request over USB HID. "
-                "Wait for it to finish booting or check with tools/set_wifi_usb.py --status."
-            )
-        if wifi_status.get("firmware", "").lower() == "harmony-ng":
-            raise RuntimeError(
-                "Hub is running Harmony-NG (not stock firmware). "
-                "Use tools/set_wifi_usb.py --ssh-key <pubkey> if needed, then SSH on 192.168.7.1 "
-                "(or tools/rollback_kernel6.py for Linux 6.18)."
-            )
         conn_status = wifi_status.get("connect_status", "").lower()
         hub_ip = wifi_status.get("ip_address", "").strip()
         ssid = wifi_status.get("ssid", "").strip()
@@ -285,7 +270,7 @@ NOT_CHANGED = "The Hub's files were not changed (a root over USB done in this ru
 
 def needs_stock_resources(members: list[str]) -> bool:
     """True for a restore of the stock firmware whose archive brings no stock files
-    (/data/resources). An archive with /data/harmony restores Harmony-NG, which does not need them."""
+    (/data/resources). An archive with /data/harmony restores HarmonyNG, which does not need them."""
     names = [n.lstrip("/") for n in members]
     if any(n.startswith("data/harmony/") for n in names):
         return False
@@ -371,13 +356,6 @@ def restore_stock_configuration(
     machine = arch.stdout.strip()
     if arch.returncode != 0 or not machine.startswith("mips"):
         raise RuntimeError(f"{hub_ip} is not a Harmony Hub (uname -m: {machine or 'no answer'}); nothing was changed")
-    rel_res = run_ssh_cmd(target, "uname -r", ssh_opts)
-    rel = rel_res.stdout.strip() if rel_res.returncode == 0 else ""
-    if not rel:
-        raise RuntimeError(f"{hub_ip} did not say which kernel it runs (uname -r); nothing was changed")
-    if "harmony" in rel:
-        raise RuntimeError(f"{hub_ip} runs the Linux 6.18 system; nothing was changed. Back to the stock firmware "
-                           "with tools/rollback_kernel6.py and the backup tools/install_kernel6.py made")
     stock_extra = stock_resources_to_add(target, ssh_opts, members or [], stock_copy)
     if stock_extra:
         print(f"[+] The stock files go back too: {stock_extra.name}")
@@ -394,18 +372,18 @@ def restore_stock_configuration(
 
     # Step 3: Ensure busybox with tar support is available on Hub
     print("\n[*] [Step 3/5] Transferring and extracting backed up /cache and /data partitions...")
-    bb_res = run_ssh_cmd(target, HUB_BUSYBOX_LOOKUP, ssh_opts)
-    # the Hub's copy when it passes the check, otherwise the local stock build staged and checked
-    # (a failing copy on the Hub never blocks a good local one)
-    picked = stage_stock_busybox(target, ssh_opts, bb_res.stdout.strip())
-    if picked is None:
-        raise RuntimeError(f"No BusyBox that runs on this Hub (see above; it is {STOCK_BUSYBOX_HINT}): "
-                           "nothing was restored.")
-    bb_bin = picked[0]
+    chk_cmd = (
+        "if [ -x /cache/bin/busybox ]; then echo /cache/bin/busybox; "
+        "elif [ -x /data/harmony/bin/busybox ]; then echo /data/harmony/bin/busybox; "
+        "elif [ -x /tmp/busybox ]; then echo /tmp/busybox; "
+        "else echo ''; fi"
+    )
+    bb_res = run_ssh_cmd(target, chk_cmd, ssh_opts)
+    bb_bin = bb_res.stdout.strip()
 
     # /cache is emptied before the extraction and the archive overwrites /data: run tar from a
     # copy in /tmp, not from /cache/bin or /data/harmony/bin
-    if bb_bin != "/tmp/busybox":
+    if bb_bin and bb_bin != "/tmp/busybox":
         cp_res = run_ssh_cmd(
             target, f"cp -f {bb_bin} /tmp/busybox && chmod 755 /tmp/busybox && echo copied", ssh_opts
         )
@@ -413,11 +391,24 @@ def restore_stock_configuration(
             print(f"    + Copied {bb_bin} to /tmp/busybox for the extraction.")
             bb_bin = "/tmp/busybox"
         else:
-            picked = stage_stock_busybox(target, ssh_opts, "")
-            if picked is None:
-                raise RuntimeError(f"{bb_bin} could not be copied to /tmp and no local stock BusyBox runs on "
-                                   "this Hub: nothing was restored.")
-            bb_bin = picked[0]
+            bb_bin = ""
+
+    if not bb_bin:
+        local_bb = find_busybox_binary()
+        if not local_bb:
+            raise FileNotFoundError(
+                "Local MIPS BusyBox binary with tar support not found "
+                "(bin/busybox of the release bundle, or build it with ./build/build_busybox.sh mips)."
+            )
+        print(f"    + Staging temporary BusyBox ({local_bb.stat().st_size:,} bytes) to /tmp/busybox...")
+        with open(local_bb, "rb") as f_in:
+            proc = subprocess.run(
+                ["ssh"] + ssh_opts + [target, "cat > /tmp/busybox && chmod 755 /tmp/busybox"],
+                input=f_in.read(),
+                check=True,
+                timeout=30,
+            )
+        bb_bin = "/tmp/busybox"
 
     # Clean old transient files in /cache
     run_ssh_cmd(target, "rm -rf /cache/* 2>/dev/null || true", ssh_opts)
@@ -448,8 +439,8 @@ def restore_stock_configuration(
     # Step 4: Flush filesystem buffers safely
     print("\n[*] [Step 4/5] Flushing flash eraseblocks (sync; sync; sleep 2)...")
     cleanup_cmd = (
-        f"{bb_bin} sync 2>/dev/null || /data/sync 2>/dev/null || sync 2>/dev/null || true; "
-        f"{bb_bin} sync 2>/dev/null || /data/sync 2>/dev/null || sync 2>/dev/null || true; "
+        f"{bb_bin} sync 2>/dev/null || /data/harmony/bin/hub_sync 2>/dev/null || /data/sync 2>/dev/null || sync 2>/dev/null || true; "
+        f"{bb_bin} sync 2>/dev/null || /data/harmony/bin/hub_sync 2>/dev/null || /data/sync 2>/dev/null || sync 2>/dev/null || true; "
         "rm -f /tmp/busybox 2>/dev/null; sleep 2; /bin/sh -c 'true'"
     )
     sync_res = run_ssh_cmd(target, cleanup_cmd, ssh_opts, timeout=30)

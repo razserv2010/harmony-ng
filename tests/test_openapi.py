@@ -297,27 +297,6 @@ class TestOpenApiCompliance(unittest.TestCase):
         self.assertIn("/api/rf/status-changed", doc["paths"])
         self.assertIn("x-websocket-messages", doc["paths"]["/ws"]["get"])
 
-    def test_openapi_dev_channel_fields(self):
-        """docs/API.md 2.4 and 7.1 in the spec: check and apply answer 403 (status auth_required) on
-        a development channel while authentication is off; the RF status slots carry ota_sent and
-        ota_available"""
-        try:
-            import yaml
-        except ImportError:
-            self.skipTest("PyYAML not installed")
-        with open(self.spec_path, "r", encoding="utf-8") as f:
-            paths = yaml.safe_load(f)["paths"]
-        for path, method in (("/api/update-check", "get"), ("/api/update-check", "post"), ("/api/update-apply", "post")):
-            r403 = paths[path][method]["responses"].get("403")
-            self.assertIsNotNone(r403, f"{method.upper()} {path}: 403")
-            self.assertEqual(r403["content"]["application/json"]["example"]["status"], "auth_required", f"{method.upper()} {path}")
-        rf = paths["/api/rf"]["get"]
-        self.assertIn("ota_sent", rf["description"])
-        self.assertIn("ota_available", rf["description"])
-        for slot in rf["responses"]["200"]["content"]["application/json"]["example"]["slots"]:
-            self.assertIn("ota_sent", slot)
-            self.assertIn("ota_available", slot)
-
     def test_openapi_contract_metadata(self):
         """OpenAPI root must have valid title, 3.1.x spec version, and matching firmware version."""
         self.assertEqual(self.spec.get("openapi"), "3.1.0", "Specification must be OpenAPI 3.1.0")
@@ -362,7 +341,6 @@ class TestOpenApiCompliance(unittest.TestCase):
             "/api/activity/help",
             "/api/activity/help/answer",
             "/api/poweroff",
-            "/api/sleep-timer",
             "/api/ir-send",
             "/api/button-press",
             "/api/rf",
@@ -506,30 +484,6 @@ class TestOpenApiCompliance(unittest.TestCase):
             self.assertIn("toggleDevices", resp_j)
             self.assertIn("preview", resp_j)
 
-    def test_live_sleep_timer(self):
-        """GET, POST and DELETE /api/sleep-timer: the state, the minutes range, the cancel."""
-        self.require_live_hub()
-        status, st, _, _ = self.driver.request("GET", "/api/sleep-timer")
-        self.assertEqual(status, 200)
-        for key in ("active", "activity", "minutes", "endsAt", "remainingS"):
-            self.assertIn(key, st)
-        status, _, _, _ = self.driver.request("POST", "/api/sleep-timer", data={"minutes": 241})
-        self.assertEqual(status, 400)
-        status, _, _, _ = self.driver.request("POST", "/api/sleep-timer", data={})
-        self.assertEqual(status, 400)
-        # 200 while an activity runs, 409 while the Hub is off (the test Hub usually is)
-        status, st, _, _ = self.driver.request("POST", "/api/sleep-timer", data={"minutes": 30})
-        self.assertIn(status, (200, 409))
-        if status == 200:
-            self.assertTrue(st.get("active"))
-            self.assertEqual(st.get("minutes"), 30)
-        status, st, _, _ = self.driver.request("POST", "/api/sleep-timer", data={"minutes": 0})
-        self.assertEqual(status, 200)
-        self.assertFalse(st.get("active"))
-        status, st, _, _ = self.driver.request("DELETE", "/api/sleep-timer")
-        self.assertEqual(status, 200)
-        self.assertFalse(st.get("active"))
-
     def test_live_hardware_ir_send_schema(self):
         """Test POST /api/ir-send accepts action parameter (tap/press/hold/release)."""
         self.require_live_hub()
@@ -597,9 +551,8 @@ class TestOpenApiCompliance(unittest.TestCase):
         """Test /api/network-status and /api/bt-status."""
         self.require_live_hub()
         
-        status, net_j, raw, ms = self.driver.request("GET", "/api/network-status")
-        # status 0: no answer (raw holds the client's error, e.g. "timed out")
-        self.assertEqual(status, 200, "GET /api/network-status: %s after %.0f ms" % (raw[:200], ms))
+        status, net_j, _, _ = self.driver.request("GET", "/api/network-status")
+        self.assertEqual(status, 200)
         self.assertTrue(net_j.get("ok"))
 
         status, bt_j, _, _ = self.driver.request("GET", "/api/bt-status")

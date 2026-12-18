@@ -13,7 +13,6 @@
 #include "../payload/source/orchestrator.h"
 #include "../payload/source/hub_events.h"
 #include "../payload/source/net_action.h"
-int g_log_level = 3; /* hub_log.h: every line, as before the levels */
 
 /* Mock device database */
 static cJSON *s_mock_device_root = NULL;
@@ -51,17 +50,7 @@ const cJSON *get_device_list_acquire(struct cfg_snap **snap) {
             "{\"name\":\"Mute\",\"keyCode\":\"G:Philips RC5 13 Bit Toggle:()(0x000D)():3\"}]},"
             "{\"id\":\"custom_dev\",\"name\":\"CustomDev\",\"commands\":["
             "{\"name\":\"Wake\",\"keyCode\":\"PLUGIN:ps5-wake:Boot\"},"
-            "{\"name\":\"Netflix\",\"keyCode\":\"PLUGIN:android-tv:app:https://www.netflix.com/title/80057281?source=harmony-ng&trackId=255824129\"}]},"
-            /* Bluetooth, per command (hw_device_command_is_bt): a BT device, an infrared TV that
-             * names a Bluetooth host, a combined device with an infrared and a Bluetooth command */
-            "{\"id\":\"bt_box\",\"name\":\"BtBox\",\"type\":\"BT\",\"bdaddr\":\"AA:BB:CC:DD:EE:01\",\"commands\":["
-            "{\"name\":\"Home\",\"keyCode\":\"HID:KBD:HOME\"}]},"
-            "{\"id\":\"tv_linked\",\"name\":\"LinkedTv\",\"bdaddr\":\"AA:BB:CC:DD:EE:02\",\"commands\":["
-            "{\"name\":\"VolumeUp\",\"raw\":\"0000 006d 0022 0003\"}]},"
-            "{\"id\":\"combo\",\"name\":\"ComboBox\",\"type\":\"Combined\",\"transports\":[\"ir\",\"bt\"],\"bdaddr\":\"AA:BB:CC:DD:EE:03\",\"commands\":["
-            "{\"name\":\"Power\",\"transport\":\"ir\",\"raw\":\"0000 006d 0022 0002\"},"
-            "{\"name\":\"Select\",\"transport\":\"bt\",\"keyCode\":\"HID:KBD:ENTER\"},"
-            "{\"name\":\"Back\",\"transport\":\"bt\"}]}]}");
+            "{\"name\":\"Netflix\",\"keyCode\":\"PLUGIN:android-tv:app:https://www.netflix.com/title/80057281?source=harmony-ng&trackId=255824129\"}]}]}");
     }
     *snap = (struct cfg_snap *)&s_list_handle;
     s_list_held++;
@@ -98,30 +87,15 @@ int ir_encode_harmony_keycode(const char *keycode, uint8_t repeats, uint8_t **ou
 }
 /* the RC5 toggle bit hw_action.c gave the last encode (ir_encoder.c) */
 static int s_last_toggle = -1;
-int ir_keycode_has_toggle(const char *keycode) {
+int ir_keycode_is_rc5_toggle(const char *keycode) {
     return keycode && strstr(keycode, "RC5") != NULL && strstr(keycode, "Toggle:") != NULL;
 }
-int ir_encode_harmony_keycode_toggle(const char *keycode, uint8_t repeats, int toggle, uint8_t **out_bin, size_t *out_len) {
-    s_last_toggle = toggle;
+int ir_encode_harmony_keycode_toggle(const char *keycode, uint8_t repeats, int rc5_toggle, uint8_t **out_bin, size_t *out_len) {
+    s_last_toggle = rc5_toggle;
     return ir_encode_harmony_keycode(keycode, repeats, out_bin, out_len);
 }
 /* repeat parts of a press (ir_encoder.c): none here, a tap is one send */
 int ir_press_repeat_parts(const char *keycode, const uint8_t *blob, size_t blob_len, int press_min_repeats) {
-    (void)keycode; (void)blob; (void)blob_len; (void)press_min_repeats;
-    return 0;
-}
-int ir_blob_has_finish_part(const uint8_t *blob, size_t blob_len) {
-    (void)blob;
-    (void)blob_len;
-    return 0;
-}
-
-int ir_blob_has_repeat_part(const uint8_t *blob, size_t blob_len) {
-    (void)blob;
-    (void)blob_len;
-    return 1;
-}
-int ir_press_waits_for_hold(const char *keycode, const uint8_t *blob, size_t blob_len, int press_min_repeats) {
     (void)keycode; (void)blob; (void)blob_len; (void)press_min_repeats;
     return 0;
 }
@@ -450,24 +424,6 @@ int main(void) {
         cJSON_Delete(c);
     }
     printf("[+] Plugin value and command range verified.\n");
-
-    /* Bluetooth or not is a question about the command, not the device (the holds of a sequence
-     * step, orchestrator.c): only what goes to hub_btstack counts */
-    {
-        assert(hw_device_command_is_bt("bt_box", 0, "Home") == 1);
-        assert(hw_device_command_is_bt("BtBox", 0, "Home") == 1);     /* the step names it by name */
-        assert(hw_device_command_is_bt("BtBox", 1, "Home") == 0);     /* ids only */
-        assert(hw_device_command_is_bt("tv_linked", 0, "VolumeUp") == 0); /* a bdaddr on an infrared device */
-        assert(hw_device_command_is_bt("combo", 0, "Power") == 0);    /* a combined device's ir command */
-        assert(hw_device_command_is_bt("combo", 0, "Select") == 1);   /* and its bt command */
-        assert(hw_device_command_is_bt("combo", 0, "OK") == 1);       /* by the other name, as the sender */
-        assert(hw_device_command_is_bt("ComboBox", 0, "Back") == 1);  /* transport bt, no HID: code, by name */
-        assert(hw_device_command_is_bt("bt_box", 0, "Missing") == 0); /* refused by the sender: no key */
-        assert(hw_device_command_is_bt("mock_dev", 0, "PowerToggle") == 0);
-        assert(hw_device_command_is_bt("plug_dev", 0, "Home") == 0);
-        assert(hw_device_command_is_bt("nobody", 0, "Home") == 0);
-    }
-    printf("[+] Bluetooth decided per command, by id or name.\n");
 
     assert(s_list_held == 0);
     printf("[+] every use of the shared device list was released.\n");

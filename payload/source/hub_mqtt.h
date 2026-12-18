@@ -19,9 +19,6 @@ extern char g_mqtt_base_topic[128];
 int hub_mqtt_init(void);        /* loads mqtt.json, subscribes to the bus, connects in the background */
 void hub_mqtt_tick(void);       /* main loop: client I/O, reconnect backoff, (re)connect actions */
 void hub_mqtt_shutdown(void);
-/* 1 when the broker connection has a user name and a password: a broker without accounts lets
- * every LAN client publish commands (the update_channel action refuses development channels then) */
-int hub_mqtt_broker_has_login(void);
 void daemon_sync_mqtt(void);    /* settings changed: reload and reconnect */
 void daemon_get_mqtt_info(char *host, size_t hlen, int *port, char *base, size_t blen, int *connected);
 /* Plain publish helper for the system-action "mqtt_publish" (QoS 0, not retained) */
@@ -40,10 +37,6 @@ int mqtt_dispatch_button_pulse_topic(const char *dev_id, const char *dev_name_in
 int daemon_mqtt_button_handler(const char *device_id, const char *dev_name, const char *command);
 int hub_mqtt_queue_commands(const char *dev, int is_id, const char cmd_list[32][64], int cmd_count,
                             int num_repeats, int btn_action, double delay_secs, double hold_secs);
-int hub_mqtt_queue_commands_ref(const char *dev, int is_id, const char cmd_list[32][64], int cmd_count,
-                                const char *cmd_id, const char *transport, const char *plugin_id,
-                                int num_repeats, int btn_action, double delay_secs, double hold_secs,
-                                int allow_ambiguous);
 int hub_mqtt_queue_busy(void);
 /* Drops every queued command job (a held command is released first); returns how many */
 int hub_mqtt_queue_clear(void);

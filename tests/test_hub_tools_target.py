@@ -41,8 +41,8 @@ FAKE_SSH = """#!/bin/sh
 for last; do :; done
 printf '%s\\n' "$last" >> "$FAKE_DIR/log"
 case "$last" in
-  *"-cf - /etc/passwd >/dev/null"*) exit "${FAKE_TAR_PROBE_RC:-0}" ;;  # the tar probe
   *"-cf -"*) cat "$FAKE_TAR"; exit 0 ;;
+  *"--help"*) exit "${FAKE_TAR_HELP_RC:-0}" ;;
   "uname -m") echo "$FAKE_MACHINE" ;;
   *ath0/address*) echo "$FAKE_MAC" ;;
   *"walk()"*) echo "2 99914b932bd37a50b983c5e7c90ae93b /data/resources/DeviceList.json" ;;  # stock files on the Hub
@@ -94,31 +94,8 @@ class BackupHubTarget(unittest.TestCase):
         self.assertEqual(list(self.backups.glob("*.tar")), [])
 
     def test_no_tar_is_a_failure(self):
-        os.environ["FAKE_TAR_PROBE_RC"] = "1"  # no working tar, and no local busybox to stage
+        os.environ["FAKE_TAR_HELP_RC"] = "1"  # no tar applet, and no local busybox to stage
         self.assertFalse(self.run_backup(), "a skipped backup was reported as done")
-
-    def test_staged_busybox_that_fails_is_removed(self):
-        # a local copy that does not run on this Hub must not stay in /tmp: the root tools would
-        # find it there and use it until the Hub reboots
-        bb = self.base / "payload" / "bin" / "busybox_stock"
-        bb.parent.mkdir(parents=True)
-        bb.write_bytes(b"not for this kernel")
-        os.environ["FAKE_TAR_PROBE_RC"] = "1"
-        self.assertFalse(self.run_backup())
-        cmds = self.commands()
-        self.assertIn("cat > /tmp/busybox && chmod 755 /tmp/busybox", cmds)
-        self.assertEqual(cmds[-1], "rm -f /tmp/busybox 2>/dev/null || true")
-
-    def test_checkout_stages_the_stock_build(self):
-        bb = self.base / "payload" / "bin"
-        bb.mkdir(parents=True)
-        (bb / "busybox").write_bytes(b"6.18 rescue copy")
-        self.assertIsNone(backup_hub.find_stock_busybox(self.base), "the Linux 6.18 build is never staged")
-        (bb / "busybox_stock").write_bytes(b"2017.05 build")
-        self.assertEqual(backup_hub.find_stock_busybox(self.base), bb / "busybox_stock")
-        (self.base / "tools" / "bin").mkdir(parents=True)
-        (self.base / "tools" / "bin" / "busybox").write_bytes(b"bundle")
-        self.assertEqual(backup_hub.find_stock_busybox(self.base), bb / "busybox_stock")
 
     def test_saves_wifi_host_keys_and_stock_boot_script(self):
         self.assertTrue(self.run_backup())
@@ -194,7 +171,7 @@ class BackupHubTarget(unittest.TestCase):
 
 
 class DeployHubTarget(unittest.TestCase):
-    def make(self, machine: str = "mips", no_backup: bool = True, release: str = "6.18.65-harmony"):
+    def make(self, machine: str = "mips", no_backup: bool = True):
         d = deploy_hub.HubDeployer(hub_host="hub.invalid", ssh_key="/nonexistent", no_backup=no_backup)
         self.ssh: list[str] = []
 
@@ -202,8 +179,6 @@ class DeployHubTarget(unittest.TestCase):
             self.ssh.append(cmd)
             if cmd == "uname -m":
                 return subprocess.CompletedProcess(cmd, 0, machine + "\n", "")
-            if cmd == "uname -r":
-                return subprocess.CompletedProcess(cmd, 0, release + "\n", "")
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
         d.run_ssh = fake_ssh
@@ -226,12 +201,6 @@ class DeployHubTarget(unittest.TestCase):
         d = self.make(machine="armv5tejl")
         self.assertFalse(self.deploy(d))
         self.assertEqual(self.ssh, ["uname -m"], "the tool changed something on a device that is not a Hub")
-
-    def test_refuses_a_hub_on_the_stock_kernel(self):
-        # the binaries need the 6.18 system: a v3 Hub would lose hub_daemon
-        d = self.make(release="2.6.31-g89d565c")
-        self.assertFalse(self.deploy(d))
-        self.assertEqual(self.ssh, ["uname -m", "uname -r"], "the tool changed something on a stock-kernel Hub")
 
     def test_refuses_binaries_of_another_architecture(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -295,43 +264,6 @@ class HubToolKeysAndPasswords(unittest.TestCase):
         with contextlib.redirect_stdout(out):
             self.assertEqual(root_hub_usb.wifi_password(args, "net"), "placeholder")
         self.assertIn("shell history", out.getvalue())
-
-    def test_wait_for_ssh_waits_for_reboot_drop(self):
-        import root_hub_usb
-        # Stock Hub: port 22 starts closed (1st check breaks down-wait), then opens on 3rd up-probe.
-        stock_probes = iter([False, False, False, True])
-        with mock.patch.object(root_hub_usb, "check_tcp_port", side_effect=lambda *a, **k: next(stock_probes)), \
-             mock.patch.object(root_hub_usb.time, "sleep", return_value=None), \
-             contextlib.redirect_stdout(io.StringIO()):
-            self.assertTrue(root_hub_usb.wait_for_ssh("192.0.2.1", 22, timeout_s=10, wait_down_s=10))
-        self.assertRaises(StopIteration, next, stock_probes)
-
-        # Pre-rooted/Melodious Hub: port 22 stays open during shutdown (True, True), drops (False), then comes back (True).
-        melodious_probes = iter([True, True, False, False, True])
-        with mock.patch.object(root_hub_usb, "check_tcp_port", side_effect=lambda *a, **k: next(melodious_probes)), \
-             mock.patch.object(root_hub_usb.time, "sleep", return_value=None), \
-             contextlib.redirect_stdout(io.StringIO()):
-            self.assertTrue(root_hub_usb.wait_for_ssh("192.0.2.1", 22, timeout_s=10, wait_down_s=10))
-        self.assertRaises(StopIteration, next, melodious_probes)
-
-        # One lost probe is not a reboot: the old system answers again, then really goes down.
-        lost_probe = iter([True, False, True, False, False, True])
-        with mock.patch.object(root_hub_usb, "check_tcp_port", side_effect=lambda *a, **k: next(lost_probe)), \
-             mock.patch.object(root_hub_usb.time, "sleep", return_value=None), \
-             contextlib.redirect_stdout(io.StringIO()):
-            self.assertTrue(root_hub_usb.wait_for_ssh("192.0.2.1", 22, timeout_s=10, wait_down_s=10))
-        self.assertRaises(StopIteration, next, lost_probe)
-
-    def test_wait_for_ssh_port_never_drops(self):
-        import root_hub_usb
-        clock = iter(range(0, 1000))
-        out = io.StringIO()
-        with mock.patch.object(root_hub_usb, "check_tcp_port", return_value=True), \
-             mock.patch.object(root_hub_usb.time, "time", side_effect=lambda: float(next(clock))), \
-             mock.patch.object(root_hub_usb.time, "sleep", return_value=None), \
-             contextlib.redirect_stdout(out):
-            self.assertFalse(root_hub_usb.wait_for_ssh("192.0.2.1", 22, timeout_s=10, wait_down_s=5))
-        self.assertIn("has not rebooted", out.getvalue())
 
 
 if __name__ == "__main__":

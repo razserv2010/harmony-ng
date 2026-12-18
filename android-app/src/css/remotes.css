@@ -329,60 +329,6 @@
 .remote-hotspot.rect {
   border-radius: 6px;
 }
-/* Number pad of the touchscreen remotes, below the drawing: the same hotspots, laid out in a grid */
-.remote-numpad-panel {
-  margin-top: 12px;
-  width: 100%;
-  max-width: 260px;
-}
-.remote-numpad-title {
-  font-weight: 600;
-  font-size: 13px;
-}
-.remote-numpad-hint {
-  font-size: 12px;
-  color: var(--text-muted);
-  margin: 2px 0 8px;
-}
-.remote-numpad-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-}
-/* The gesture screen's five keys: the swipes around the tap */
-.remote-gesture-grid {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  grid-template-areas: ". up ." "left tap right" ". down .";
-  gap: 6px;
-}
-.remote-gesture-grid .remote-hotspot {
-  position: static;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 2px;
-  min-height: 44px;
-  padding: 4px;
-  line-height: 1.15;
-}
-.remote-gesture-glyph {
-  font-size: 15px;
-  font-weight: 700;
-}
-.remote-gesture-name {
-  font-size: 11px;
-  font-weight: 500;
-  opacity: 0.85;
-  text-align: center;
-}
-.remote-numpad-grid .remote-hotspot {
-  position: static;
-  height: 32px;
-  font-size: 13px;
-  font-weight: 600;
-}
 .remote-hotspot.disabled, .remote-hotspot.nav-reserved {
   opacity: 0.35;
   cursor: not-allowed;
@@ -471,25 +417,17 @@
 }
 .remote-screen-preview {
   display: flex;
-  flex-wrap: wrap;
-  align-content: flex-start;
+  flex-direction: column;
   gap: 3px;
   width: 100%;
 }
-.remote-screen-preview.font-large .remote-screen-tile {
-  font-size: 9.5px;
-}
-.remote-screen-preview.font-xlarge .remote-screen-tile {
-  font-size: 11px;
-}
 .remote-screen-tile {
   width: 100%;
-  float: left;
   box-sizing: border-box;
   background: #1a2230;
   border: 1px solid #2b394e;
   border-radius: 4px;
-  padding: 4px 5px;
+  padding: 4px 6px;
   font-size: 8px;
   text-align: center;
   color: #e2e8f0;
@@ -497,41 +435,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
-}
-.remote-screen-tile.w-100 { width: 100%; }
-.remote-screen-tile.w-50 { width: calc(50% - 1.5px); }
-.remote-screen-tile.w-33 { width: calc(33.333% - 2px); }
-.remote-screen-tile.is-confirm { border-color: var(--warning, #ffd166); }
-.remote-hotspot.has-confirm {
-  box-shadow: inset 0 0 0 1.5px var(--warning, #ffd166);
-}
-.remote-fav-grid-preview {
-  display: grid;
-  grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
-  background: #0b0f17;
-  border: 1px solid #1f2837;
-  border-radius: 8px;
-  padding: 8px;
-}
-.remote-fav-cell {
-  background: #1a2230;
-  border: 1px solid #2b394e;
-  border-radius: 6px;
-  padding: 6px 4px;
-  min-height: 46px;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  font-size: 10px;
-  color: #e2e8f0;
-  text-align: center;
-  overflow: hidden;
-}
-.remote-fav-cell.is-confirm {
-  border-color: var(--warning, #ffd166);
 }
 .remote-nav-bar {
   position: absolute;
@@ -558,9 +461,8 @@
 /* Screen Buttons List Editor */
 .screen-btn-row {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   background: var(--bg-card);
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -568,18 +470,6 @@
   max-width: 100%;
   box-sizing: border-box;
   min-width: 0;
-}
-.screen-btn-row .screen-btn-opts {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  font-size: 11px;
-}
-.screen-btn-row .screen-btn-width {
-  width: 68px;
-  font-size: 11px;
-  padding: 3px 5px;
 }
 .screen-btn-row .screen-btn-num {
   font-size: 11px;

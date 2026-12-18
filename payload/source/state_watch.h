@@ -7,8 +7,8 @@
 extern "C" {
 #endif
 
-/* Start the thread that emits bt_status, rf_status, config_changed and update_state events on
- * the bus when that state changes. Returns 0 on success. */
+/* Start the thread that emits bt_status, rf_status and config_changed events on the bus
+ * when that state changes. Returns 0 on success. */
 int state_watch_start(void);
 
 /* Offer an RF status object (the GET /api/rf/status object, ownership passes): emits rf_status
@@ -25,11 +25,6 @@ cJSON *state_watch_fetch_rf_status(void);
  * pid is alive (true without a pid), connected = host.connected or any hosts[].connected,
  * pairing = host.pairing. Used for GET /api/bt-status and the bt_status event. */
 void bt_status_normalize(cJSON *bt);
-
-/* Takes each host's link_end and link_ms out of hub_btstack's status file: they are for the
- * device state, not the API. bt_status_normalize does it too; every other route that sends the
- * file (GET /api/remote-status, GET /api/remote-pair-status) calls this. */
-void bt_status_strip_link(cJSON *bt);
 
 /* New object {"devices": mtime, "activities": mtime, "settings": mtime, "remote_map": mtime}
  * (Unix seconds, 0 when a file is missing; remote_map = the newest slot map) for the snapshot */

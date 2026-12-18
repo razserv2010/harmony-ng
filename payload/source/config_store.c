@@ -1,6 +1,5 @@
 #define _GNU_SOURCE
 #include "config_store.h"
-#include "ota_source.h"
 #include "atomic_file.h"
 #include "bt_migrate.h"
 #include "config_sanitize.h"
@@ -29,11 +28,8 @@ static struct cfg_snap_slot g_activities_snap;
 static pthread_mutex_t g_cfg_lock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER_NP;
 static int g_cfg_depth = 0;        /* nesting of config_store_lock() by the thread holding it */
 static unsigned g_cfg_changed = 0; /* change notices to send at the outermost unlock */
-static size_t g_devices_bytes = 0; /* devices.json as last read or written (config_store_devices_bytes) */
-static void (*g_devices_listener)(void); /* config_store_set_devices_listener */
 #define CFG_CHANGED_DEVICES 1u
 #define CFG_CHANGED_ACTIVITIES 2u
-#define CFG_CHANGED_DEVICES_HA 4u /* only Home Assistant devices: config_changed, no remote sync */
 
 char *read_file_text(const char *path, size_t max_bytes) {
     if (!path) return NULL;
@@ -102,24 +98,11 @@ int config_store_init(void) {
     const char *dev_path = HARMONY_DEVICES_FILE;
     cJSON *devices = NULL;
     char *dev_raw = read_file_text(dev_path, 4 * 1024 * 1024);
-    g_devices_bytes = dev_raw ? strlen(dev_raw) : 0;
     if (dev_raw) {
         devices = cJSON_Parse(dev_raw);
         free(dev_raw);
         if (devices) {
-            if (sanitize_devices_json_changed(devices)) {
-                char *migrated = cJSON_Print(devices);
-                if (migrated) {
-                    if (write_file_atomic(dev_path, migrated) != 0)
-                        fprintf(stderr, "[-] Could not persist command IDs to %s (flash full?)\n", dev_path);
-                    free(migrated);
-                }
-            }
-            /* the size the next save writes: a file the Hub did not write (by hand, another
-             * tool) can be in another layout, and the status then shows a Hub already over */
-            char *out = cJSON_Print(devices);
-            if (out) g_devices_bytes = strlen(out);
-            free(out);
+            sanitize_devices_json(devices);
         }
     }
     if (!devices) {
@@ -164,43 +147,6 @@ void config_store_lock(void) {
     g_cfg_depth++;
 }
 
-/* While the Home Assistant catalog thread applies a catalog (ha_bridge.c) it works on its own
- * copy without the lock: a writer that asks through config_store_lock_for_write() meanwhile is
- * refused at once (docs/API.md 12.1). The gate says whether one is being applied. */
-static int (*g_write_gate)(void);
-
-void config_store_set_write_gate(int (*busy)(void)) {
-    g_write_gate = busy;
-}
-
-int config_store_write_refused(void) {
-    return g_write_gate && g_write_gate();
-}
-
-int config_store_lock_for_write(void) {
-    for (;;) {
-        if (config_store_write_refused()) return -1;
-        if (pthread_mutex_trylock(&g_cfg_lock) == 0) {
-            /* the gate may have gone up between the look and the lock: the catalog thread then
-             * copies devices.json once this writer is done and works without the lock, so a
-             * writer that got the lock after that must not change anything */
-            if (config_store_write_refused()) {
-                pthread_mutex_unlock(&g_cfg_lock);
-                return -1;
-            }
-            g_cfg_depth++;
-            return 0;
-        }
-        /* another writer (or the catalog thread, which sets the gate before it takes the lock):
-         * look again shortly. Not a blocking lock: the gate can go up while this writer waits,
-         * and the writer must then be refused at once, not wait out the whole catalog. A
-         * condition variable would need every unlock and the gate to signal it, for a wait that
-         * lasts one save; a 2 ms look costs nothing next to that save. */
-        struct timespec ts = {0, 2 * 1000 * 1000};
-        nanosleep(&ts, NULL);
-    }
-}
-
 void config_store_unlock(void) {
     unsigned changed = 0;
     if (--g_cfg_depth == 0) {
@@ -209,12 +155,8 @@ void config_store_unlock(void) {
     }
     pthread_mutex_unlock(&g_cfg_lock);
     /* sent with the lock released: the event sinks may read the configuration themselves */
-    if (changed & (CFG_CHANGED_DEVICES | CFG_CHANGED_ACTIVITIES)) notify_rf_push_config();
-    if (changed & (CFG_CHANGED_DEVICES | CFG_CHANGED_DEVICES_HA)) {
-        state_watch_notify_config_changed("devices");
-        void (*listener)(void) = __atomic_load_n(&g_devices_listener, __ATOMIC_ACQUIRE);
-        if (listener) listener();
-    }
+    if (changed) notify_rf_push_config();
+    if (changed & CFG_CHANGED_DEVICES) state_watch_notify_config_changed("devices");
     if (changed & CFG_CHANGED_ACTIVITIES) state_watch_notify_config_changed("activities");
 }
 
@@ -279,23 +221,6 @@ static int config_store_save(struct cfg_snap_slot *slot, cJSON *tree, void (*san
         config_store_unlock();
         return -1;
     }
-    size_t len = strlen(out);
-    size_t old_len = 0;
-    if (len >= CONFIG_FILE_MAX_BYTES && slot->current) {
-        /* the tree it replaces, printed the same way: a file restored or written by hand in
-         * another layout may still shrink one change at a time */
-        char *old = cJSON_Print(slot->current->tree);
-        if (old) old_len = strlen(old);
-        free(old);
-    }
-    if (len >= CONFIG_FILE_MAX_BYTES && old_len < len) {
-        /* a file the readers cannot load: the Hub would start with no devices */
-        fprintf(stderr, "[-] Not saved: %s would be %zu bytes (the limit is %d)\n", path, len,
-                CONFIG_FILE_MAX_BYTES);
-        free(out);
-        config_store_unlock();
-        return -2;
-    }
     int rc = write_file_atomic(path, out);
     free(out);
     if (rc != 0) {
@@ -304,7 +229,6 @@ static int config_store_save(struct cfg_snap_slot *slot, cJSON *tree, void (*san
         config_store_unlock();
         return -1;
     }
-    if (slot == &g_devices_snap) g_devices_bytes = len;
     if (cfg_snap_publish(slot, tree) != 0) {
         /* out of memory: the file is saved, the next reader loads it again */
         cfg_snap_unpublish(slot);
@@ -320,76 +244,9 @@ int config_store_save_devices(cJSON *devices_json) {
                              HARMONY_DEVICES_FILE, CFG_CHANGED_DEVICES);
 }
 
-int config_store_save_devices_ha(cJSON *devices_json) {
-    return config_store_save(&g_devices_snap, devices_json, sanitize_devices_json,
-                             HARMONY_DEVICES_FILE, CFG_CHANGED_DEVICES_HA);
-}
-
-int config_store_save_devices_ha_gated(cJSON *tree) {
-    if (!tree) return -1;
-    sanitize_devices_json(tree); /* the caller's own copy: no lock needed */
-    char *out = cJSON_Print(tree);
-    if (!out) return -1;
-    size_t len = strlen(out);
-    if (len >= CONFIG_FILE_MAX_BYTES) {
-        /* as config_store_save(): a file that only shrinks may stay over the limit */
-        size_t old_len = 0;
-        cfg_snap_t *snap = NULL;
-        const cJSON *cur = config_store_devices_acquire(&snap);
-        char *old = cur ? cJSON_Print(cur) : NULL;
-        config_store_release(&snap);
-        if (old) old_len = strlen(old);
-        free(old);
-        if (old_len < len) {
-            fprintf(stderr, "[-] Not saved: %s would be %zu bytes (the limit is %d)\n", HARMONY_DEVICES_FILE, len,
-                    CONFIG_FILE_MAX_BYTES);
-            free(out);
-            return -2;
-        }
-    }
-    /* every other writer of devices.json is refused while the gate is up: the file and the
-     * published tree cannot change under this write */
-    int rc = write_file_atomic(HARMONY_DEVICES_FILE, out);
-    free(out);
-    if (rc != 0) {
-        fprintf(stderr, "[-] Could not save %s (flash full?)\n", HARMONY_DEVICES_FILE);
-        return -1;
-    }
-    config_store_lock();
-    g_devices_bytes = len;
-    if (cfg_snap_publish(&g_devices_snap, tree) != 0) {
-        cfg_snap_unpublish(&g_devices_snap);
-        cJSON_Delete(tree);
-    }
-    g_cfg_changed |= CFG_CHANGED_DEVICES_HA;
-    config_store_unlock();
-    return 0;
-}
-
 int config_store_save_activities(cJSON *activities_json) {
     return config_store_save(&g_activities_snap, activities_json, sanitize_activities_json,
                              HARMONY_ACTIVITIES_FILE, CFG_CHANGED_ACTIVITIES);
-}
-
-size_t config_store_devices_bytes(void) {
-    config_store_lock();
-    if (!g_devices_snap.current) config_store_init();
-    size_t n = g_devices_bytes;
-    config_store_unlock();
-    return n;
-}
-
-int config_store_save_http_code(int rc) {
-    return rc == -2 ? 413 : 500;
-}
-
-const char *config_store_save_error(int rc, const char *what) {
-    int act = what && strcmp(what, "activities") == 0;
-    if (rc == -2)
-        return act ? "Not saved: the activities would take 1 MB or more, more than the Hub can read back."
-                   : "Not saved: the devices would take 1 MB or more, more than the Hub can read back. "
-                     "Import fewer commands or delete unused ones.";
-    return act ? "Could not save the activities (flash full?)" : "Could not save the devices (flash full?)";
 }
 
 void notify_rf_push_config(void) {
@@ -405,13 +262,6 @@ void config_store_invalidate_cache(void) {
     cfg_snap_unpublish(&g_devices_snap);
     cfg_snap_unpublish(&g_activities_snap);
     pthread_mutex_unlock(&g_cfg_lock);
-    /* an import wrote the files: the next reader loads them */
-    void (*listener)(void) = __atomic_load_n(&g_devices_listener, __ATOMIC_ACQUIRE);
-    if (listener) listener();
-}
-
-void config_store_set_devices_listener(void (*fn)(void)) {
-    __atomic_store_n(&g_devices_listener, fn, __ATOMIC_RELEASE);
 }
 
 static void parse_steps(const cJSON *arr, const char *dev_id, struct activity_step **steps_out, int *count_out) {
@@ -434,12 +284,6 @@ static void parse_steps(const cJSON *arr, const char *dev_id, struct activity_st
         if (cmd && cJSON_IsString(cmd) && cmd->valuestring) {
             strncpy(steps[cnt].command, cmd->valuestring, sizeof(steps[cnt].command) - 1);
         }
-        const char *cid = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "commandId"));
-        if (cid && cid[0]) strncpy(steps[cnt].command_id, cid, sizeof(steps[cnt].command_id) - 1);
-        const char *tr = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "transport"));
-        if (tr && tr[0]) strncpy(steps[cnt].transport, tr, sizeof(steps[cnt].transport) - 1);
-        const char *plug = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "plugin"));
-        if (plug && plug[0]) strncpy(steps[cnt].plugin, plug, sizeof(steps[cnt].plugin) - 1);
         const cJSON *type = cJSON_GetObjectItemCaseSensitive(item, "type");
         if (type && cJSON_IsString(type) && type->valuestring) {
             strncpy(steps[cnt].type, type->valuestring, sizeof(steps[cnt].type) - 1);
@@ -448,8 +292,6 @@ static void parse_steps(const cJSON *arr, const char *dev_id, struct activity_st
         }
         const cJSON *del = cJSON_GetObjectItemCaseSensitive(item, "delay");
         if (del && cJSON_IsNumber(del)) steps[cnt].delay_ms = del->valueint;
-        const cJSON *hold = cJSON_GetObjectItemCaseSensitive(item, "hold");
-        if (hold && cJSON_IsNumber(hold)) steps[cnt].hold_ms = json_number_int(hold, 0, INT_MAX, 0);
         cnt++;
     }
     *steps_out = steps;
@@ -642,12 +484,6 @@ static void parse_activity_steps_array(const cJSON *arr, struct activity_step *s
         if (cmd && cJSON_IsString(cmd) && cmd->valuestring) {
             strncpy(st->command, cmd->valuestring, sizeof(st->command) - 1);
         }
-        const char *cid = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "commandId"));
-        if (cid && cid[0]) strncpy(st->command_id, cid, sizeof(st->command_id) - 1);
-        const char *tr = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "transport"));
-        if (tr && tr[0]) strncpy(st->transport, tr, sizeof(st->transport) - 1);
-        const char *plug = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "plugin"));
-        if (plug && plug[0]) strncpy(st->plugin, plug, sizeof(st->plugin) - 1);
 
         const cJSON *type = cJSON_GetObjectItemCaseSensitive(item, "type");
         if (type && cJSON_IsString(type) && type->valuestring) {
@@ -664,13 +500,6 @@ static void parse_activity_steps_array(const cJSON *arr, struct activity_step *s
         if (del) {
             if (cJSON_IsNumber(del)) st->delay_ms = json_number_int(del, INT_MIN, INT_MAX, 0);
             else if (cJSON_IsString(del) && del->valuestring) st->delay_ms = atoi(del->valuestring);
-        }
-
-        const cJSON *hold = cJSON_GetObjectItemCaseSensitive(item, "hold");
-        if (hold) {
-            if (cJSON_IsNumber(hold)) st->hold_ms = json_number_int(hold, 0, INT_MAX, 0);
-            else if (cJSON_IsString(hold) && hold->valuestring) st->hold_ms = atoi(hold->valuestring);
-            if (st->hold_ms < 0) st->hold_ms = 0;
         }
 
         const cJSON *order = cJSON_GetObjectItemCaseSensitive(item, "order");
@@ -734,8 +563,8 @@ int load_activity_inventory(struct activity_inventory *inv) {
             if (devs && cJSON_IsArray(devs)) {
                 const cJSON *d = NULL;
                 cJSON_ArrayForEach(d, devs) {
-                    if (act->device_count >= MAX_IR_DEVICES) {
-                        fprintf(stderr, "[!] Config: activity %s lists more than %d devices, the rest are not powered\n", id_str, MAX_IR_DEVICES);
+                    if (act->device_count >= 16) {
+                        fprintf(stderr, "[!] Config: activity %s lists more than 16 devices, the rest are not powered\n", id_str);
                         break;
                     }
                     if (cJSON_IsString(d) && d->valuestring) {
@@ -753,7 +582,7 @@ int load_activity_inventory(struct activity_inventory *inv) {
             parse_activity_steps_array(stop_arr, act->stop_steps, MAX_ACTIVITY_STEPS, &act->stop_count);
 
             /* Extract any devices present in actions if not yet recorded */
-            for (int s = 0; s < act->start_count && act->device_count < MAX_IR_DEVICES; s++) {
+            for (int s = 0; s < act->start_count && act->device_count < 16; s++) {
                 if (act->start_steps[s].device_id[0] && strcmp(act->start_steps[s].device_id, "0") != 0) {
                     int dup = 0;
                     for (int di = 0; di < act->device_count; di++) {
@@ -823,7 +652,6 @@ int config_store_get_settings(struct hub_settings *settings) {
     strncpy(settings->led_mode, HUB_LED_DEFAULT_MODE, sizeof(settings->led_mode) - 1);
     settings->mdns_enabled = 1;
     settings->legacy_enabled = 0;
-    settings->update_repo[0] = '\0';
 
     const char *settings_path = HARMONY_SETTINGS_FILE;
     char *raw = read_file_text(settings_path, 64 * 1024);
@@ -868,13 +696,6 @@ int config_store_get_settings(struct hub_settings *settings) {
         if (cJSON_IsBool(item)) settings->legacy_enabled = cJSON_IsTrue(item) ? 1 : 0;
         else if (cJSON_IsNumber(item)) settings->legacy_enabled = item->valueint ? 1 : 0;
     }
-    item = cJSON_GetObjectItemCaseSensitive(root, "update_repo");
-    if (item && cJSON_IsString(item) && ota_source_url_ok(item->valuestring)) {
-        snprintf(settings->update_repo, sizeof(settings->update_repo), "%s", item->valuestring);
-        /* a settings.json from a backup or an import did not pass the API's normalisation */
-        ota_source_normalize(settings->update_repo);
-        if (!ota_source_url_ok(settings->update_repo)) settings->update_repo[0] = '\0';
-    }
 
     cJSON_Delete(root);
     return 0;
@@ -893,7 +714,6 @@ int config_store_save_settings(const struct hub_settings *settings) {
     cJSON_AddStringToObject(root, "led_mode", settings->led_mode[0] ? settings->led_mode : HUB_LED_DEFAULT_MODE);
     cJSON_AddBoolToObject(root, "mdns_enabled", settings->mdns_enabled ? 1 : 0);
     cJSON_AddBoolToObject(root, "legacy_enabled", settings->legacy_enabled ? 1 : 0);
-    cJSON_AddStringToObject(root, "update_repo", settings->update_repo);
 
     char *out = cJSON_Print(root);
     cJSON_Delete(root);

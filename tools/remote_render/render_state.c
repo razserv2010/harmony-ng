@@ -47,7 +47,6 @@ static void set_view(const render_options_t *o) {
     g_link_panel_open = false;
     g_charging_page_until_ms = 0;
     ui_help_close();
-    ui_sleep_close();
     if (strcmp(v, "charging") == 0) {
         g_current_view = VIEW_ACTIVITIES;
         g_charging_page_until_ms = (uint32_t)(get_monotonic_ms() + 60000) | 1;
@@ -60,14 +59,6 @@ static void set_view(const render_options_t *o) {
     } else if (strcmp(v, "commands") == 0) {
         g_current_view = VIEW_DEVICES;
         g_selected_device_cmd = o->select;
-    } else if (strcmp(v, "numpad") == 0) {
-        g_current_view = VIEW_NUMPAD;
-        g_numpad_sel = o->select;
-    } else if (strcmp(v, "favorites") == 0) {
-        g_current_view = VIEW_FAVORITES;
-        g_fav_sel = o->select;
-    } else if (strcmp(v, "gestures") == 0) {
-        g_current_view = VIEW_GESTURES;
     } else if (strcmp(v, "devices") == 0) {
         g_current_view = VIEW_DEVICE_BROWSER;
         g_browse_dev = -1;
@@ -104,16 +95,6 @@ static void set_view(const render_options_t *o) {
             ui_help_handle_key(106); /* No */
             ui_help_handle_key(28);
         }
-    } else if (strcmp(v, "sleep") == 0 || strcmp(v, "sleep-on") == 0) {
-        /* The Sleep Timer screen over the activity screen, as the Hub's answer leaves it: no timer,
-         * or one with 28 minutes left; --select picks the button (0..7 durations, 8 Cancel) */
-        g_current_view = VIEW_DEVICES;
-        ui_sleep_open();
-        rf_frame_t f = {0};
-        f.payload[0] = strcmp(v, "sleep-on") == 0 ? RF_SLEEP_ON : RF_SLEEP_OFF;
-        f.payload[1] = strcmp(v, "sleep-on") == 0 ? 28 : 0;
-        ui_sleep_on_status(&f);
-        if (o->select >= 0 && o->select <= 8) ui_sleep_preview(strcmp(v, "sleep-on") == 0, f.payload[1], o->select);
     } else if (strcmp(v, "sync") == 0) {
         g_is_syncing_config = true;
         g_sync_chunk_count = o->sync_done;
@@ -125,13 +106,13 @@ static void set_view(const render_options_t *o) {
 }
 
 void render_load(const render_options_t *o) {
+    g_language = remote_lang_from_code(o->language);
+    g_settings_subview = o->settings_page;
     g_fs_root = o->root ? o->root : "";
     /* The status bar shows localtime(); mktime() makes it the requested time in any time zone
        (the browser build follows the browser's zone, whatever TZ says) */
     struct tm clock = { .tm_year = 126, .tm_mday = 1, .tm_hour = o->minutes / 60, .tm_min = o->minutes % 60, .tm_isdst = -1 };
     g_host_wall_time = mktime(&clock);
-    g_font_size = (o->font_size && strcmp(o->font_size, "large") == 0) ? RF_FONT_LARGE
-                : (o->font_size && strcmp(o->font_size, "xlarge") == 0) ? RF_FONT_XLARGE : RF_FONT_NORMAL;
     theme_load(o->theme);
     g_home_layout = o->layout && strcmp(o->layout, "grid") == 0 ? HOME_LAYOUT_GRID
                   : o->layout && strcmp(o->layout, "list") == 0 ? HOME_LAYOUT_LIST

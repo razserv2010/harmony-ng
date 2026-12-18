@@ -1,5 +1,4 @@
 import { HarmonyClient } from '../api.js';
-import { otaSource, setOtaSource } from '../update_source.js';
 import { getSavedHubs, saveHub, deleteHub, getActiveHub, setActiveHubId } from '../storage.js';
 import { RemoteEngine } from '../remote-engine.js';
 import {
@@ -479,7 +478,6 @@ export class HarmonyAppSettingsSystem extends HarmonyAppRemotesRf {
       ]);
 
       this.renderNetworkStatus(st);
-      this.renderWifiFallbacks(st.wifi_fallbacks);
 
       // Pre-fill Ethernet & IP configuration form
       if (st.config) {
@@ -501,25 +499,6 @@ export class HarmonyAppSettingsSystem extends HarmonyAppRemotesRf {
           usbToggle.dataset.loaded = '1';
         }
       }
-      // USB Wi-Fi adapter (Linux 6.18 system only: an older Hub does not report the switch). The
-      // page stays when another Hub is picked: hidden again, and not sent, for a Hub without it.
-      const adpToggle = document.getElementById('usbWifiAdapterToggle');
-      const adpBlock = document.getElementById('usbWifiAdapterBlock');
-      const adpState = document.getElementById('usbWifiAdapterState');
-      if (adpToggle && st.config && typeof st.config.usb_wifi_adapter === 'boolean') {
-        adpToggle.checked = st.config.usb_wifi_adapter;
-        adpToggle.dataset.loaded = '1';
-        if (adpBlock) adpBlock.style.display = '';
-        if (adpState) {
-          adpState.textContent = st.wifi_usb_adapter
-            ? t('usb_wifi_adapter_in_use')
-            : (st.config.usb_wifi_adapter ? t('usb_wifi_adapter_not_found') : '');
-        }
-      } else {
-        if (adpToggle) adpToggle.dataset.loaded = '';
-        if (adpBlock) adpBlock.style.display = 'none';
-        if (adpState) adpState.textContent = '';
-      }
 
       // Ensure IP assignment mode select toggles static fields
       const modeSel = document.getElementById('ethModeSelect');
@@ -540,47 +519,6 @@ export class HarmonyAppSettingsSystem extends HarmonyAppRemotesRf {
     }
   }
 
-  /* The networks kept after the Hub's own one, each with a Forget button (POST /api/wifi-forget).
-   * list null: the Hub does not report them (older firmware: a save replaces the network), so
-   * the hint that the previous network is kept is hidden too. */
-  renderWifiFallbacks(list) {
-    const hint = document.getElementById('wifiPreviousKept');
-    if (hint) hint.style.display = Array.isArray(list) ? '' : 'none';
-    const block = document.getElementById('wifiFallbacksBlock');
-    const box = document.getElementById('wifiFallbacksList');
-    if (!block || !box) return;
-    const names = Array.isArray(list) ? list : [];
-    box.textContent = '';
-    block.style.display = names.length ? '' : 'none';
-    names.forEach(ssid => {
-      const row = document.createElement('div');
-      row.style.cssText = 'display: flex; align-items: center; gap: 8px;';
-      const name = document.createElement('span');
-      name.textContent = ssid;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn btn-xs btn-secondary';
-      btn.textContent = t('wifi_forget_btn');
-      btn.addEventListener('click', () => this.forgetWifiNetwork(ssid));
-      row.appendChild(name);
-      row.appendChild(btn);
-      box.appendChild(row);
-    });
-  }
-
-  async forgetWifiNetwork(ssid) {
-    if (!await showConfirm(tf('wifi_forget_confirm', { ssid }), { title: t('wifi_fallbacks_lbl'), okText: t('wifi_forget_btn') })) return;
-    const status = document.getElementById('wifiSaveStatus');
-    try {
-      await this.client.forgetWifi(ssid);
-      if (status) status.textContent = tf('wifi_forgotten', { ssid });
-      const st = await this.client.getNetworkStatus();
-      this.renderWifiFallbacks(st.wifi_fallbacks);
-    } catch (err) {
-      if (status) status.innerHTML = `<span style="color:var(--danger)">${escapeHtml(tf('error_msg', { error: err.message }))}</span>`;
-    }
-  }
-
   async saveEthernetConfig(applyMode = 'save') {
     const status = document.getElementById('ethSaveStatus');
     const data = {
@@ -595,8 +533,6 @@ export class HarmonyAppSettingsSystem extends HarmonyAppRemotesRf {
     };
     const usbToggle = document.getElementById('usbWifiSetupToggle');
     if (usbToggle && usbToggle.dataset.loaded === '1') data.usb_wifi_setup = usbToggle.checked ? 1 : 0;
-    const adpToggle = document.getElementById('usbWifiAdapterToggle');
-    if (adpToggle && adpToggle.dataset.loaded === '1') data.usb_wifi_adapter = adpToggle.checked ? 1 : 0;
     try {
       if (status) status.textContent = t('saving_ip_settings');
       await this.client.saveEthernet(data);
@@ -776,8 +712,7 @@ export class HarmonyAppSettingsSystem extends HarmonyAppRemotesRf {
       }
       const res = await this.client.saveWifi(data);
       if (res && res.ok === false) {
-        // the Hub answered: a refusal, not a lost reply
-        throw Object.assign(new Error(res.error || t('failed_save_wifi')), { status: 200 });
+        throw new Error(res.error || t('failed_save_wifi'));
       }
       if (status) {
         status.innerHTML = isApplying
@@ -786,11 +721,7 @@ export class HarmonyAppSettingsSystem extends HarmonyAppRemotesRf {
       }
     } catch (err) {
       if (status) {
-        // No reply at all (no HTTP status) while applying: the test moved the Hub to the new
-        // network, and from another network or subnet its answer cannot come back. Not a failure.
-        status.innerHTML = isApplying && err.status === undefined
-          ? `<span style="color:var(--warning); font-weight:600;">${t('wifi_no_answer_new_address')}</span>`
-          : `<span style="color:var(--danger); font-weight:600;">${escapeHtml(err.message)}</span>`;
+        status.innerHTML = `<span style="color:var(--danger); font-weight:600;">${escapeHtml(err.message)}</span>`;
       }
     }
   }
@@ -892,10 +823,6 @@ export class HarmonyAppSettingsSystem extends HarmonyAppRemotesRf {
             tzEl.value = st.timezone;
           }
         }
-        // a Hub without update_repo_default (v3) has the v4 branch: '' resets one kept from another Hub
-        setOtaSource(st.update_repo, st.update_repo_default || '');
-        const repoInp = document.getElementById('updateRepo');
-        if (repoInp) repoInp.value = otaSource();
         const mdnsCb = document.getElementById('hubMdnsEnabled');
         if (mdnsCb && st.mdns_enabled !== undefined) mdnsCb.checked = Boolean(st.mdns_enabled);
         const legacyCb = document.getElementById('hubLegacyEnabled');
@@ -918,77 +845,12 @@ export class HarmonyAppSettingsSystem extends HarmonyAppRemotesRf {
     await Promise.allSettled([
       this.refreshServiceStatuses(),
       this.refreshSystemInfo(),
+      this.refreshStockResources(),
       this.refreshLogs(),
       this.loadUserAccounts(),
-      this.loadPersonalAccessTokens(),
-      this.refreshUsbStorage()
+      this.loadPersonalAccessTokens()
     ]);
     this.updateIconCacheUI();
-  }
-
-  /* Data and cache on a USB stick (GET /api/usb-storage); actions run on the Hub in the background */
-  async refreshUsbStorage() {
-    const status = document.getElementById('usbStorageStatus');
-    const actions = document.getElementById('usbStorageActions');
-    if (!status || !actions) return;
-    let st;
-    try {
-      st = await this.client.getUsbStorage();
-    } catch (err) {
-      status.textContent = tf('error_msg', { error: err.message });
-      return;
-    }
-    actions.innerHTML = '';
-    clearTimeout(this._usbStoragePoll);
-    if (st.busy) {
-      status.textContent = t('usb_storage_busy');
-      this._usbStoragePoll = setTimeout(() => this.refreshUsbStorage(), 2000);
-      return;
-    }
-    const mb = (kb) => Math.round((kb || 0) / 1024);
-    const button = (label, run) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn btn-sm btn-secondary';
-      btn.textContent = label;
-      btn.addEventListener('click', async () => {
-        btn.disabled = true;
-        try {
-          await run();
-        } catch (err) {
-          showToast(tf('error_msg', { error: err.message }), 'error');
-        }
-        this.refreshUsbStorage();
-      });
-      actions.appendChild(btn);
-    };
-    const disable = async () => {
-      if (await showConfirm(t('usb_storage_disable_confirm'), { title: t('usb_storage_title') })) {
-        await this.client.usbStorageAction('disable');
-      }
-    };
-    let text;
-    if (st.mode === 'usb') {
-      text = tf('usb_storage_mode_usb', { device: st.device, free: mb(st.free_kb), total: mb(st.total_kb) });
-      button(t('usb_storage_disable_btn'), disable);
-    } else if (st.mode === 'usb-missing') {
-      text = t('usb_storage_mode_missing');
-      button(t('usb_storage_disable_btn'), disable);
-    } else {
-      text = t('usb_storage_mode_flash');
-      for (const d of st.disks || []) {
-        const vars = { device: d.device, size: mb(d.size_kb) };
-        button(tf('usb_storage_setup_btn', vars), async () => {
-          if (await showConfirm(tf('usb_storage_setup_confirm', vars), { title: t('usb_storage_title') })) {
-            await this.client.usbStorageAction('setup', { device: d.device, confirm: true });
-          }
-        });
-      }
-      if (!(st.disks || []).length) text += ' ' + t('usb_storage_scan_note');
-      button(t('usb_storage_scan_btn'), () => this.client.usbStorageAction('scan'));
-    }
-    if (st.failed && st.message) text += ' ' + tf('usb_storage_failed', { message: st.message });
-    status.textContent = text;
   }
 
   updateIconCacheUI() {
@@ -1171,37 +1033,17 @@ export class HarmonyAppSettingsSystem extends HarmonyAppRemotesRf {
     try {
       const sys = await this.client.getSystemInfo();
       if (sys && sys.ok) {
-        const btnReset = document.getElementById('btnFactoryResetHub');
-        const m = /Linux version (\d+)\./.exec(sys.kernel || '');
-        if (btnReset && m && +m[1] >= 5) {
-          btnReset.style.display = 'none';
-        }
         if (infoEl) {
-          const mem = kb => (kb != null && !isNaN(kb) ? `${Math.round(kb / 1024)} MB (${kb} kB)` : 'N/A');
+          const mem = kb => (kb ? `${Math.round(kb / 1024)} MB (${kb} kB)` : 'N/A');
           const rows = [
             [t('sysinfo_kernel'), sys.kernel || 'Linux'],
-            [t('firmware'), sys.firmware || t('unknown')],
+            [t('firmware'), sys.firmware || '4.15.600'],
             [t('uptime'), sys.uptime || t('unknown')],
             [t('sysinfo_load_average'), sys.loadavg || 'N/A'],
             [t('sysinfo_memory_total'), mem(sys.mem_total_kb)],
             [t('sysinfo_memory_free'), mem(sys.mem_free_kb)],
             [t('sysinfo_memory_avail'), mem(sys.mem_available_kb)],
           ];
-          const zramAvail = Boolean(sys.zram_available || (sys.swap_total_kb > 0));
-          if (zramAvail) {
-            const swapTotal = sys.swap_total_kb || 0;
-            const swapFree = sys.swap_free_kb ?? swapTotal;
-            const swapUsed = sys.swap_used_kb != null ? sys.swap_used_kb : Math.max(0, swapTotal - swapFree);
-            const usedMb = Math.round(swapUsed / 1024);
-            const totalMb = Math.round(swapTotal / 1024);
-            const pct = swapTotal > 0 ? Math.round((swapUsed * 100) / swapTotal) : 0;
-            rows.push([t('sysinfo_zram'), t('available', 'Available')]);
-            if (swapTotal > 0) {
-              rows.push([t('sysinfo_zram_usage'), `${usedMb} MB / ${totalMb} MB (${pct}%)`]);
-            }
-          } else {
-            rows.push([t('sysinfo_zram'), t('not_available', 'Not available')]);
-          }
           // values in one column after the longest label of the chosen language
           const width = Math.max(...rows.map(([label]) => label.length)) + 2;
           const text = rows.map(([label, value]) => `${(label + ':').padEnd(width)}${value}\n`).join('');
@@ -1209,13 +1051,6 @@ export class HarmonyAppSettingsSystem extends HarmonyAppRemotesRf {
         }
         if (netEl && sys.network_details) {
           netEl.textContent = sys.network_details;
-        }
-        if (typeof sys.log_level !== 'undefined') {
-          const sel = document.getElementById('sysLogLevelSelect');
-          if (sel) sel.value = String(sys.log_level);
-          // Save stays off until the Hub's level is shown: a save before would write Default
-          const saveBtn = document.getElementById('btnSaveDebug');
-          if (saveBtn) saveBtn.disabled = false;
         }
       }
     } catch (err) {
@@ -1225,10 +1060,9 @@ export class HarmonyAppSettingsSystem extends HarmonyAppRemotesRf {
 
   async saveDebugLogging() {
     const status = document.getElementById('sysDebugStatus');
-    const sel = document.getElementById('sysLogLevelSelect');
-    const lvl = sel ? parseInt(sel.value, 10) : 1;
+    const on = document.getElementById('sysDebugCheck')?.checked ? 1 : 0;
     try {
-      await this.client.saveSystemAction('log_level', { logLevel: lvl });
+      await this.client.saveSystemAction('debug_logging', { debugLogging: on });
       if (status) status.innerHTML = `<span style="color:var(--success)">${t('saved_status')}</span>`;
     } catch (err) {
       if (status) status.innerHTML = `<span style="color:var(--danger)">${escapeHtml(tf('error_msg', { error: err.message }))}</span>`;

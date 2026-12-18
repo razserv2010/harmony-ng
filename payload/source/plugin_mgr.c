@@ -7,7 +7,6 @@
 #include "cJSON.h"
 #include "sha256.h"
 #include "harmony_version.h"
-#include "ota_source.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -296,63 +295,18 @@ static void snapshot_env(void) {
  * sweep by working directory killed those, and the shell that ran init.sh from there); a
  * shell that only exported HARMONY_PLUGIN_ID, or the plugins of another run folder (a second
  * test daemon), do not have this socket. */
-/* Reads /proc/<pid>/environ into buf (cap bytes); returns the length, -1 when it cannot be
- * opened (gone, or not ours) */
-static ssize_t read_proc_environ(pid_t pid, char *buf, size_t cap) {
+static int proc_plugin_id(pid_t pid, char *id_out, size_t id_sz) {
     char path[64];
     snprintf(path, sizeof(path), "/proc/%d/environ", (int)pid);
     int fd = open(path, O_RDONLY);
-    if (fd < 0) return -1;
-    size_t len = 0;
-    ssize_t r;
-    while (len < cap - 1 && (r = read(fd, buf + len, cap - 1 - len)) > 0) len += (size_t)r;
-    close(fd);
-    return (ssize_t)len;
-}
-
-/* 1 when an empty environ of pid means "ask again": a user process that is not a zombie. A
- * process in the middle of execve() reads as empty until the kernel has placed the new
- * environment (between exec_mmap() and create_elf_tables()); kernel threads and zombies read
- * as empty for good. PF_KTHREAD is 0x00200000 in 2.6.31 and in 6.18. */
-#define PROC_PF_KTHREAD 0x00200000u
-static int proc_env_may_come(pid_t pid) {
-    char path[64], st[512];
-    snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
-    FILE *f = fopen(path, "r");
-    if (!f) return 0;
-    int ok = fgets(st, sizeof(st), f) != NULL;
-    fclose(f);
-    const char *p = ok ? strrchr(st, ')') : NULL;
-    char state = 0;
-    unsigned int flags = 0;
-    if (!p || sscanf(p + 1, " %c %*d %*d %*d %*d %*d %u", &state, &flags) != 2) return 0;
-    return state != 'Z' && state != 'X' && !(flags & PROC_PF_KTHREAD);
-}
-
-/* How often, and how far apart, an empty environ of a user process is read again: the exec
- * window is microseconds, but a process preempted inside it on a loaded CPU stays there for
- * as long as it waits for the CPU. Only processes caught inside an exec pay this. */
-#ifndef PROC_ENV_RETRIES
-#define PROC_ENV_RETRIES 50
-#endif
-#define PROC_ENV_RETRY_US 2000
-
-static int proc_plugin_id(pid_t pid, char *id_out, size_t id_sz) {
+    if (fd < 0) return 0;
     const size_t cap = 32768;
     char *buf = malloc(cap);
+    size_t len = 0;
+    ssize_t r;
+    while (buf && len < cap - 1 && (r = read(fd, buf + len, cap - 1 - len)) > 0) len += (size_t)r;
+    close(fd);
     if (!buf) return 0;
-    ssize_t got = read_proc_environ(pid, buf, cap);
-    /* a plugin helper inside an exec: missed here, it outlived the stop or the uninstall
-     * (and the plugin's folder) */
-    for (int i = 0; got == 0 && i < PROC_ENV_RETRIES && proc_env_may_come(pid); i++) {
-        usleep(PROC_ENV_RETRY_US);
-        got = read_proc_environ(pid, buf, cap);
-    }
-    if (got <= 0) {
-        free(buf);
-        return 0;
-    }
-    size_t len = (size_t)got;
     buf[len] = '\0';
     const char *idv = NULL, *sockv = NULL;
     for (size_t off = 0; off < len; off += strlen(buf + off) + 1) {
@@ -565,42 +519,6 @@ int plugin_mgr_set_enabled(const char *plugin_id, int enabled) {
     return rc;
 }
 
-/* The platform a manifest's binaries were built for ("platform", ota_source.h); no field means
- * "v4". v4-time64's 64-bit time_t is an ABI break: a plugin of one platform on the other's
- * libc.so.0 reads garbage times and oversized structs, and the SONAMEs match so the loader cannot
- * catch it. The Hub's own platform is HARMONY_OTA_PLATFORM, a constant of this build. */
-static const char *manifest_platform(const cJSON *m) {
-    const cJSON *j = cJSON_GetObjectItemCaseSensitive(m, "platform");
-    return (j && cJSON_IsString(j) && j->valuestring[0]) ? j->valuestring : "v4";
-}
-
-/* "any": a plugin with no binary of its own (shell only) runs on every platform */
-static int platform_ok(const char *p) {
-    return strcmp(p, HARMONY_OTA_PLATFORM) == 0 || strcmp(p, "any") == 0;
-}
-
-int plugin_mgr_platform_ok(const cJSON *entry, char *err_msg, size_t err_msg_sz) {
-    if (platform_ok(manifest_platform(entry))) return 0;
-    if (err_msg) snprintf(err_msg, err_msg_sz, "This plugin is built for platform %.20s but this Hub runs %s",
-                          manifest_platform(entry), HARMONY_OTA_PLATFORM);
-    return -1;
-}
-
-/* The platform a plugin directory's manifest declares, read from disk; v4 when absent. */
-static void plugin_dir_platform(const char *plug_dir, char *out, size_t out_sz) {
-    snprintf(out, out_sz, "v4");
-    char mpath[300];
-    snprintf(mpath, sizeof(mpath), "%s/manifest.json", plug_dir);
-    size_t flen = 0;
-    char *mtxt = read_file_text_alloc(mpath, 32768, &flen);
-    if (!mtxt) return;
-    cJSON *root = cJSON_Parse(mtxt);
-    free(mtxt);
-    if (!root) return;
-    snprintf(out, out_sz, "%s", manifest_platform(root));
-    cJSON_Delete(root);
-}
-
 /* The manifest's entrypoint, checked: a relative path inside the plugin directory */
 static int read_entrypoint(const char *plug_dir, char *out, size_t out_sz) {
     char mpath[300];
@@ -641,18 +559,6 @@ static int do_start(const char *plugin_id) {
 
     char entry[208];
     if (read_entrypoint(plug_dir, entry, sizeof(entry)) != 0) return -1;
-
-    /* Never run a plugin built for another platform than the Hub's: an OTA that switched the
-     * platform leaves the plugins installed before it, and starting one crashes or corrupts it
-     * (see manifest_platform). Install refuses a mismatch too (validate_manifest). */
-    char p_pf[32];
-    plugin_dir_platform(plug_dir, p_pf, sizeof(p_pf));
-    if (!platform_ok(p_pf)) {
-        printf("[!] plugin %s not started: built for platform %s, this Hub runs %s (update the plugin)\n",
-               plugin_id, p_pf, HARMONY_OTA_PLATFORM);
-        fflush(stdout);
-        return -1;
-    }
 
     /* Everything the child needs is built here: between fork() and exec() of a threaded
      * process only async-signal-safe calls are allowed (no malloc, no printf, no setenv) */
@@ -1207,10 +1113,6 @@ void plugin_mgr_watchdog_tick(void) {
         if (de->d_name[0] == '.') continue;
         if (!is_safe_plugin_id(de->d_name)) continue;
         if (!is_plugin_enabled(de->d_name) || is_stopped_by_request(de->d_name)) continue;
-        char pdir[256], pf[32];
-        snprintf(pdir, sizeof(pdir), "%s/%s", HARMONY_PLUGINS_DIR, de->d_name);
-        plugin_dir_platform(pdir, pf, sizeof(pf));
-        if (!platform_ok(pf)) continue; /* needs an update; the installed list says so */
         int slot = wd_slot(de->d_name);
         if (plugin_mgr_is_running(de->d_name)) {
             /* ran a whole watchdog period: no longer counted as crashing */
@@ -1274,10 +1176,6 @@ cJSON *plugin_mgr_get_installed_json(void) {
         cJSON_AddBoolToObject(p_obj, "running", running);
         cJSON_AddBoolToObject(p_obj, "stopped", is_stopped_by_request(de->d_name));
         cJSON_AddNumberToObject(p_obj, "restarts", wd_restarts(de->d_name));
-        char why[128];
-        int compatible = plugin_mgr_platform_ok(manifest, why, sizeof(why)) == 0;
-        cJSON_AddBoolToObject(p_obj, "compatible", compatible);   /* false: not started, update it */
-        if (!compatible) cJSON_AddStringToObject(p_obj, "incompatible_reason", why);
         if (running) cJSON_AddNumberToObject(p_obj, "pid", (double)pid);
 
         cJSON *dev_def = cJSON_GetObjectItemCaseSensitive(manifest, "device_definition");
@@ -1301,7 +1199,7 @@ cJSON *plugin_mgr_get_installed_json(void) {
 }
 
 /* The plugin's "min_harmony_version" (manifest or repository entry, optional): 0 when this
- * Harmony-NG is that version or newer (or no minimum is set), else -1 with the reason. A minimum
+ * HarmonyNG is that version or newer (or no minimum is set), else -1 with the reason. A minimum
  * that is not a version string (digits and dots) is refused: a typo must not remove it. */
 int plugin_mgr_version_ok(const cJSON *entry, char *err_msg, size_t err_msg_sz) {
     const cJSON *mv = cJSON_GetObjectItemCaseSensitive(entry, "min_harmony_version");
@@ -1313,26 +1211,24 @@ int plugin_mgr_version_ok(const cJSON *entry, char *err_msg, size_t err_msg_sz) 
         return -1;
     }
     if (harmony_version_compare(HARMONY_VERSION, want) >= 0) return 0;
-    if (err_msg) snprintf(err_msg, err_msg_sz, "This plugin needs Harmony-NG %.20s or newer (this Hub runs %s)", want,
+    if (err_msg) snprintf(err_msg, err_msg_sz, "This plugin needs HarmonyNG %.20s or newer (this Hub runs %s)", want,
                           HARMONY_VERSION);
     return -1;
 }
 
-/* A release block of a repository entry: {"version", "download_url", "sha256"[, "min_harmony_version",
- * "platform"]}, for this Hub's version and platform (no "platform": v4) */
+/* A release block of a repository entry: {"version", "download_url", "sha256"[, "min_harmony_version"]} */
 static int release_block_ok(const cJSON *r) {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(r, "version");
     const cJSON *u = cJSON_GetObjectItemCaseSensitive(r, "download_url");
     const cJSON *h = cJSON_GetObjectItemCaseSensitive(r, "sha256");
     return cJSON_IsObject(r) && cJSON_IsString(v) && cJSON_IsString(u) && is_safe_url(u->valuestring) &&
-           cJSON_IsString(h) && strlen(h->valuestring) == 64 && plugin_mgr_version_ok(r, NULL, 0) == 0 &&
-           plugin_mgr_platform_ok(r, NULL, 0) == 0;
+           cJSON_IsString(h) && strlen(h->valuestring) == 64 && plugin_mgr_version_ok(r, NULL, 0) == 0;
 }
 
 /* The top level of a repository entry is the release every Hub can run: Hubs that do not know
  * "next" (3.0.0 and older) read only that. "next" (one release block or a list of them,
  * scripts/gen_repository.py of the plugin repository writes it when a release raises
- * min_harmony_version) holds the releases that need a newer Harmony-NG. The newest one this Hub
+ * min_harmony_version) holds the releases that need a newer HarmonyNG. The newest one this Hub
  * meets stands in for the entry everywhere (marketplace, install and pull by id) when it is newer
  * than the top level, or when the top level itself is not for this Hub. */
 static void apply_next_release(cJSON *e) {
@@ -1350,12 +1246,10 @@ static void apply_next_release(cJSON *e) {
         }
     }
     const cJSON *cur = cJSON_GetObjectItemCaseSensitive(e, "version");
-    if (best && (plugin_mgr_version_ok(e, NULL, 0) != 0 || plugin_mgr_platform_ok(e, NULL, 0) != 0 ||
-                 !cJSON_IsString(cur) ||
+    if (best && (plugin_mgr_version_ok(e, NULL, 0) != 0 || !cJSON_IsString(cur) ||
                  harmony_version_compare(cJSON_GetObjectItemCaseSensitive(best, "version")->valuestring,
                                          cur->valuestring) > 0)) {
-        /* a key the block lacks is removed: no "platform" there means v4 */
-        const char *keys[] = {"version", "download_url", "sha256", "min_harmony_version", "platform"};
+        const char *keys[] = {"version", "download_url", "sha256", "min_harmony_version"};
         for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
             const cJSON *src = cJSON_GetObjectItemCaseSensitive(best, keys[i]);
             cJSON *copy = cJSON_IsString(src) ? cJSON_CreateString(src->valuestring) : NULL;
@@ -1379,8 +1273,6 @@ static int validate_manifest(const cJSON *m, const char *src_dir, char *err_msg,
         return -1;
     }
     if (plugin_mgr_version_ok(m, err_msg, err_msg_sz) != 0) return -1;
-    /* The plugin's binaries must match the Hub's platform (see manifest_platform) */
-    if (plugin_mgr_platform_ok(m, err_msg, err_msg_sz) != 0) return -1;
     const cJSON *j_ep = cJSON_GetObjectItemCaseSensitive(m, "entrypoint");
     if (!cJSON_IsString(j_ep) || !is_safe_rel_path(j_ep->valuestring)) {
         if (err_msg) snprintf(err_msg, err_msg_sz, "Manifest missing a valid entrypoint (relative path)");
@@ -1438,27 +1330,24 @@ static int validate_manifest(const cJSON *m, const char *src_dir, char *err_msg,
             }
         }
     }
-    static const char *const cmd_keys[2] = { "default_commands", "optional_commands" };
-    for (int i = 0; i < 2; i++) {
-        const cJSON *dc = dd ? cJSON_GetObjectItemCaseSensitive(dd, cmd_keys[i]) : NULL;
-        const cJSON *c = NULL;
-        cJSON_ArrayForEach(c, (cJSON_IsArray(dc) ? dc : NULL)) {
-            const cJSON *r = cJSON_GetObjectItemCaseSensitive(c, "range");
-            if (r && !cmd_range_valid(r)) {
-                if (err_msg) snprintf(err_msg, err_msg_sz, "An entry in %s has a range that must be [min, max] (integers, min <= max)", cmd_keys[i]);
-                return -1;
-            }
-            /* the infrared alternative of a command (cmd_ir_alt.h) */
-            const cJSON *ikc = cJSON_GetObjectItemCaseSensitive(c, "irKeyCode");
-            if (ikc && !cmd_ir_keycode_ok(ikc)) {
-                if (err_msg) snprintf(err_msg, err_msg_sz, "An entry in %s has an irKeyCode that must be a non-empty string", cmd_keys[i]);
-                return -1;
-            }
-            const cJSON *iw = cJSON_GetObjectItemCaseSensitive(c, "irWhen");
-            if (iw && !cmd_ir_when_ok(iw)) {
-                if (err_msg) snprintf(err_msg, err_msg_sz, "An entry in %s has an irWhen that must be a config key (letters, digits, _ or -, at most 63)", cmd_keys[i]);
-                return -1;
-            }
+    const cJSON *dc = dd ? cJSON_GetObjectItemCaseSensitive(dd, "default_commands") : NULL;
+    const cJSON *c = NULL;
+    cJSON_ArrayForEach(c, (cJSON_IsArray(dc) ? dc : NULL)) {
+        const cJSON *r = cJSON_GetObjectItemCaseSensitive(c, "range");
+        if (r && !cmd_range_valid(r)) {
+            if (err_msg) snprintf(err_msg, err_msg_sz, "A default_commands range must be [min, max] (integers, min <= max)");
+            return -1;
+        }
+        /* the infrared alternative of a command (cmd_ir_alt.h) */
+        const cJSON *ikc = cJSON_GetObjectItemCaseSensitive(c, "irKeyCode");
+        if (ikc && !cmd_ir_keycode_ok(ikc)) {
+            if (err_msg) snprintf(err_msg, err_msg_sz, "A default_commands irKeyCode must be a non-empty string");
+            return -1;
+        }
+        const cJSON *iw = cJSON_GetObjectItemCaseSensitive(c, "irWhen");
+        if (iw && !cmd_ir_when_ok(iw)) {
+            if (err_msg) snprintf(err_msg, err_msg_sz, "A default_commands irWhen must be a config key (letters, digits, _ or -, at most 63)");
+            return -1;
         }
     }
     return 0;
@@ -1541,12 +1430,6 @@ static int install_archive_unlocked(const char *archive_path, const char *sha256
         }
     }
 
-    struct stat mst;
-    if (stat(mpath, &mst) == 0 && mst.st_size > 32768) {
-        delete_dir_recursive(tmp_unpack);
-        if (err_msg) snprintf(err_msg, err_msg_sz, "manifest.json is larger than 32 KB");
-        return -1;
-    }
     size_t flen = 0;
     char *mtxt = read_file_text_alloc(mpath, 32768, &flen);
     cJSON *manifest = mtxt ? cJSON_Parse(mtxt) : NULL;
@@ -1701,12 +1584,6 @@ static int install_dev_raw_unlocked(const char *url, char *err_msg, size_t err_m
     if (rc != 0 || access(mpath, R_OK) != 0) {
         delete_dir_recursive(tmp_dev);
         if (err_msg) snprintf(err_msg, err_msg_sz, "Failed to download manifest.json from URL");
-        return -1;
-    }
-    struct stat dmst;
-    if (stat(mpath, &dmst) == 0 && dmst.st_size > 32768) {
-        delete_dir_recursive(tmp_dev);
-        if (err_msg) snprintf(err_msg, err_msg_sz, "manifest.json is larger than 32 KB");
         return -1;
     }
 
@@ -1894,12 +1771,6 @@ int plugin_mgr_is_in_use_by_device(const char *plugin_id, char *device_name_out,
 
             char res_id[64] = {0};
             int match = plugin_mgr_device_plugin_id(dev, res_id, sizeof(res_id)) && strcmp(res_id, plugin_id) == 0;
-            if (!match) {
-                const cJSON *dplugins = cJSON_GetObjectItemCaseSensitive(dev, "plugins");
-                if (cJSON_IsObject(dplugins) && cJSON_GetObjectItemCaseSensitive(dplugins, plugin_id)) {
-                    match = 1;
-                }
-            }
 
             if (!match) {
                 cJSON *cmds = cJSON_GetObjectItemCaseSensitive(dev, "commands");

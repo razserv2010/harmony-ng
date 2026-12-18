@@ -1,9 +1,7 @@
 #define _GNU_SOURCE
 #include "hub_ws.h"
-#include "device_state.h"
 #include "ws_server.h"
 #include "hub_events.h"
-#include "sleep_timer.h"
 #include "hub_info.h"
 #include "http_auth.h"
 #include "hub_cmd.h"
@@ -12,8 +10,6 @@
 #include "orchestrator.h"
 #include "hw_action.h"
 #include "cJSON.h"
-#include "hub_log.h"
-#include "ha_bridge.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -89,21 +85,9 @@ cJSON *hub_ws_snapshot_object(int msg_id) {
     const cJSON *rf = hub_events_last(HUB_EV_RF_STATUS);
     if (rf) cJSON_AddItemToObject(root, "rf_status", cJSON_Duplicate(rf, 1));
     else cJSON_AddNullToObject(root, "rf_status");
-    /* the activity sleep timer as it is now (active false when none runs) */
-    cJSON *sleep = sleep_timer_status();
-    if (sleep) cJSON_AddItemToObject(root, "sleep_timer", sleep);
-    else cJSON_AddNullToObject(root, "sleep_timer");
-    /* the Home Assistant bridge's status (API.md 12.6), as it is now */
-    cJSON *hab = ha_bridge_status(NULL);
-    if (hab) cJSON_AddItemToObject(root, "ha_bridge", hab);
-    else cJSON_AddNullToObject(root, "ha_bridge");
     const cJSON *mq = hub_events_last(HUB_EV_MQTT_STATUS);
     if (mq) cJSON_AddItemToObject(root, "mqtt_status", cJSON_Duplicate(mq, 1));
     else cJSON_AddNullToObject(root, "mqtt_status");
-    /* every device state entry, from the table (never the last partial event): 13.5 */
-    cJSON *ds = device_state_entries(NULL);
-    if (ds) cJSON_AddItemToObject(root, "device_state", ds);
-    else cJSON_AddArrayToObject(root, "device_state");
 
     cJSON *cfg = cJSON_CreateObject();
     cJSON *files = state_watch_config_mtimes();
@@ -125,48 +109,9 @@ static void send_snapshot(int cfd, int msg_id) {
     free(txt);
 }
 
-/* Every client is checked again at least this often (a session runs out after 24 h without any
- * change that moves the generation; the account files may be changed outside the daemon). The
- * test build takes another period from HARMONY_TEST_WS_RECHECK_S (test_ws_session_end.py). */
-#define WS_AUTH_RECHECK_S 60
-
-static int recheck_period(void) {
-#ifdef TEST_HARNESS
-    const char *e = getenv("HARMONY_TEST_WS_RECHECK_S");
-    if (e && atoi(e) > 0) return atoi(e);
-#endif
-    return WS_AUTH_RECHECK_S;
-}
-
-
-/* A WebSocket is authenticated once, at the upgrade: close the ones whose credential ended
- * since (logout, token deleted, account deleted, demoted or given a new password, authentication
- * turned on). Cheap when nothing changed: one look at each client's generation. */
-static void ws_auth_recheck(void) {
-    static time_t next_full;
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    int force = ts.tv_sec >= next_full;
-    if (force) next_full = ts.tv_sec + recheck_period();
-    http_auth_watch_files(); /* account or token files changed outside the daemon */
-    unsigned int gen = http_auth_generation();
-    int closed = ws_recheck_clients(gen, force, http_auth_credential_roles);
-    if (closed > 0) HUB_LOG_INFO("WS: closed %d client(s) whose credential ended", closed);
-}
-
-void hub_ws_auth_check(void) {
-    ws_auth_recheck();
-}
-
 void hub_ws_tick(void) {
-    /* before the snapshot: a client whose credential ended during its upgrade gets none. One that
-     * upgrades after this check (its credential checked against an older generation) waits for
-     * the next one. The generation is read again here, not taken from the check: a credential
-     * that ends between the two (on another thread) leaves a client that upgraded with it
-     * pending until the next check, instead of sending it the snapshot. */
-    ws_auth_recheck();
     int fds[WS_MAX_CLIENTS];
-    int n = ws_take_pending_clients(fds, WS_MAX_CLIENTS, http_auth_generation());
+    int n = ws_take_pending_clients(fds, WS_MAX_CLIENTS);
     for (int i = 0; i < n; i++) send_snapshot(fds[i], 0);
 }
 
@@ -202,26 +147,12 @@ void on_orch_progress(const char *activity_id, orch_state_t state,
 }
 
 void handle_ws_client_message(int cfd) {
-    /* 4095 bytes for every client; 65535 for one that upgraded with an admin token while
-     * authentication was on, as the Home Assistant bridge does (API.md 12.1), and then only for
-     * an ha_catalog (below: the action is known once the frame is read). Main loop only: the
-     * large buffer is static, not on its stack. */
-    static char big[HA_BRIDGE_FRAME_MAX + 1];
-    char small[4096];
-    int large = (ws_client_flags(cfd) & WS_FLAG_ADMIN_TOKEN) != 0;
-    char *buf = large ? big : small;
-    size_t cap = large ? sizeof(big) : sizeof(small);
+    char buf[4096];
     int opcode = 0;
-    int len = ws_read_frame(cfd, buf, cap, &opcode);
+    int len = ws_read_frame(cfd, buf, sizeof(buf), &opcode);
     if (len == WS_READ_AGAIN) return; /* nothing to read after all: keep the client */
     if (len < 0 || opcode == WS_OP_CLOSE) {
         ws_remove_client(cfd);  /* closes the socket (it used to be closed twice here) */
-        return;
-    }
-    /* past 4095 bytes only a text frame (an ha_catalog, checked below): a binary frame, a ping
-     * or any other frame that long closes the connection, as it does for every other client */
-    if (len >= (int)sizeof(small) && opcode != WS_OP_TEXT) {
-        ws_remove_client(cfd);
         return;
     }
 
@@ -232,38 +163,12 @@ void handle_ws_client_message(int cfd) {
 
     if (opcode != WS_OP_TEXT || len == 0) return; /* pongs and other control frames: traffic only */
 
-    /* A command sent right after the REST call that ended its credential: the main loop may read
-     * it before its next tick, so check here first */
-    unsigned int gen = ws_client_gen(cfd);
-    /* a frame on a session's socket is a use of that session, as a REST request; a session that
-     * ran out ends here (the check below then closes the socket) */
-    ws_client_use_cred(cfd, http_auth_session_use);
-    ws_auth_recheck();
-    /* closed by the check (the fd number may already belong to a new client) */
-    if (ws_client_gen(cfd) != gen) return;
-    int role = ws_get_client_role(cfd);
-    if (role <= 0) { /* a client without a role: nothing runs without one */
-        ws_remove_client(cfd);
-        return;
-    }
-
     cJSON *root = cJSON_Parse(buf);
-    /* past 4095 bytes only a catalog (ha_catalog): the large frame is for the bridge's catalog
-     * alone; any other action that long, and a frame that long that is not JSON, is treated as
-     * the too large frame it is for every other client (the connection closes) */
-    if (len >= (int)sizeof(small)) {
-        const cJSON *act = root ? cJSON_GetObjectItemCaseSensitive(root, "action") : NULL;
-        if (!root || !cJSON_IsString(act) || strcmp(act->valuestring, "ha_catalog") != 0) {
-            cJSON_Delete(root);
-            ws_remove_client(cfd);
-            return;
-        }
-    }
     if (!root) return;
 
     /* Every action runs through the shared executor (same actions and codes as the MQTT
      * command channel); get_snapshot is answered here so the frame goes to this client only */
-    cJSON *resp = hub_cmd_execute_from(root, role, cfd); /* NULL: replied later */
+    cJSON *resp = hub_cmd_execute_from(root, ws_get_client_role(cfd), cfd); /* NULL: replied later */
     cJSON_Delete(root);
     if (!resp) return;
     char *str = cJSON_PrintUnformatted(resp);

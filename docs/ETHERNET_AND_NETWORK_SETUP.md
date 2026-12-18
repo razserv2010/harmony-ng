@@ -1,6 +1,6 @@
 # Harmony Hub - USB Ethernet & Network Configuration Guide
 
-This guide covers setting up and configuring **high-speed USB Ethernet networking** on the **Logitech Harmony Hub** using **Harmony-NG**.
+This guide covers setting up and configuring **high-speed USB Ethernet networking** on the **Logitech Harmony Hub** using **HarmonyNG**.
 
 ---
 
@@ -8,19 +8,19 @@ This guide covers setting up and configuring **high-speed USB Ethernet networkin
 
 Stock Logitech firmware permanently restricts the Harmony Hub to 2.4 GHz Wi-Fi (`ath0`). The internal Micro-USB port was only configured for USB Device Gadget mode.
 
-**Harmony-NG** introduces a dynamic USB host subsystem and network watchdog:
+**HarmonyNG** introduces a dynamic USB host subsystem and network watchdog:
 - **Standard Harmony Hub (USB Host Mode)**:
-  - Dynamically switches the USB controller to host mode (`start_usb_eth.sh` unloads the gadget drivers and loads `ehci-hcd`). On legacy Linux 2.6.31, it registers the dormant `ar7240-ehci.0` platform device via `register_ehci`; on Linux 6.18, USB host mode and high-speed EHCI are natively probed via upstream Device Tree.
+  - Dynamically switches the USB controller to host mode (`start_usb_eth.sh` unloads the gadget drivers and loads `ehci-hcd`) and registers the dormant `ar7240-ehci.0` platform device with `register_ehci`, a `hub_util` applet, to provide true High-Speed (480 Mbps) USB 2.0 host functionality.
   - Requires an **OTG Micro-USB Ethernet Adapter with Power Cable** to provide both 5V DC power and a 10/100 Mbps RJ45 port.
 - **Harmony Hub Pro 2400 (Native Onboard RJ45 & PoE)**:
-  - Features a dedicated onboard Atheros GMAC + AR9331 switch (**`eth1`** bridge over `eth0` + `lan0`–`lan3` on Linux 6.18) wired to a physical RJ45 port with 802.3af Power-over-Ethernet (PoE) hardware.
-  - **Power-Only Micro-USB**: On the Pro 2400, the Micro-USB port provides power only (no USB data/gadget enumeration). Onboard Ethernet (`eth1`) cannot be disabled, and a fallback Wi-Fi network is required during `deploy_hub.py`.
+  - Features a dedicated onboard Atheros GMAC interface (**`eth1`**) wired to a physical RJ45 port with 802.3af Power-over-Ethernet (PoE) hardware.
+  - **No USB Host Mode Required**: USB controller remains permanently in **USB Gadget Mode (`046D:C132`)**, allowing full PC USB HID control and console access simultaneously with active wired networking!
   - `network_manager.sh` detects onboard `eth1` automatically, manages routing and DNS transitions, and keeps the stock Logitech HAL notified via `/tmp/eth_conn_pipe`.
 - **Automatic Hotplug & Dynamic Failover**: The built-in network monitor (`network_manager.sh`) checks Ethernet PHY carrier state every 3 seconds:
   - **Ethernet Connected (Link Up)**: All traffic immediately migrates to Ethernet (`eth1` on Pro 2400; on a standard Hub the USB adapter's interface, usually `eth2`: `network_manager.sh` never takes `eth0` or `eth1` as a USB adapter). Subnet routes and default gateway are switched to the wired interface.
   - **Ethernet Disconnected (Cable Unplugged / Switch Off)**: Traffic automatically falls back to 2.4 GHz Wi-Fi (`ath0`) without dropping daemon services or activities: within a few seconds with a static address (the monitor notices the lost link at its next 3-second check), and after a new DHCP lease in DHCP mode (the monitor waits up to 10 more seconds for it).
 - **Unified Static IP Handover**: When configured with a static IP, the Hub maintains the **exact same IP address** across both Ethernet and Wi-Fi. Upon link handover, gratuitous ARP frames (`arping -U -A`) notify your home router and switches instantly, keeping all open Home Assistant, MQTT, WebSocket, and REST connections alive with zero reconnection delay.
-- **MIPS Big-Endian Offload Correction (`eth_fix`)**: On legacy Linux 2.6.31, the Hub's MIPS 24Kc big-endian architecture causes hardware TX checksum corruption in vendor USB Ethernet drivers (such as Realtek `r8152.ko`). Harmony-NG includes a dedicated userspace helper (`eth_fix`) that automatically disables buggy hardware offloads via `SIOCETHTOOL` ioctl so that the Linux kernel computes 100% compliant TCP/UDP checksums in software. (On Linux 6.18, upstream drivers manage offloads natively without requiring `eth_fix`).
+- **MIPS Big-Endian Offload Correction (`eth_fix`)**: The Hub's MIPS 24Kc big-endian architecture causes hardware TX checksum corruption in vendor USB Ethernet drivers (such as Realtek `r8152.ko`). HarmonyNG includes a dedicated userspace helper ([`eth_fix`](../payload/source/hub_util.c)) that automatically disables buggy hardware offloads via `SIOCETHTOOL` ioctl so that the Linux kernel computes 100% compliant TCP/UDP checksums in software.
 
 ---
 
@@ -32,7 +32,7 @@ Because the Hub requires power through its Micro-USB connector, you need an **OT
 - **Tested Model**: [**Micro-USB to RJ45 Ethernet Adapter with USB Power Supply**](https://www.amazon.de/dp/B0G25K13VY) (Amazon.de)
 - **Chipset**: Realtek RTL8152B (USB 2.0 10/100 Mbps Fast Ethernet)
 - **USB ID**: `0BDA:8152`
-- **Driver**: `r8152.ko` (checksum offload fix handled via `hub_util eth_fix`)
+- **Driver**: `r8152.ko` + `eth_fix`
 - **Features**: Dedicated USB-A male cable for 5V power input, Micro-USB male plug for Hub, RJ45 100Base-TX Ethernet jack with link and activity LEDs.
 
 ```
@@ -53,20 +53,21 @@ Because the Hub requires power through its Micro-USB connector, you need an **OT
 ```
 
 ### Supported USB Ethernet Chipsets
-The Linux 6.18 Hub system carries these drivers in its root file system (`build/kernel6/modules.list`): nothing is downloaded. With the Hub's USB port in host mode, `start_usb_eth.sh` reads the adapter's USB ID and loads its driver (`modprobe`, with the modules it needs). The kernel's drivers bind every ID of their family, so the list below is wider than the old stock-kernel builds.
+HarmonyNG bundles kernel drivers for these USB Ethernet chipsets in `/cache/modules/`. The IDs listed are the ones the shipped modules bind; an adapter with another ID of the same family (for example the ASIX AX88179 `0B95:1790`, SMSC LAN9505 `0424:9505` or Davicom DM9620 `0A46:9620`) is not supported by these module builds.
 
 > [!WARNING]
-> **Use a high-speed (USB 2.0, 480 Mbps) adapter, hub or OTG cable.** On the stock kernel a network adapter at full or low speed (USB 1.1, or behind a USB 1.1 hub as in some OTG cables) froze the Hub as soon as its driver waited for received data. Until this is tested on Linux 6.18, `start_usb_eth.sh` loads no network driver while such a device is on the bus and logs `runs at full or low speed (USB 1.1)`. Check the speed with `cat /sys/bus/usb/devices/*/speed` (`480` is high speed, `12` full speed).
+> **The adapter must run at high speed (USB 2.0, 480 Mbps).** A network adapter at full or low speed (a USB 1.1 adapter, or any adapter behind a USB 1.1 hub, as in some OTG cables with a built-in hub) froze the Hub as soon as its driver waited for received data; only a power cycle brought it back. This was seen with an AX88772B behind the full-speed hub of an OTG cable (`0a05:7211`), with modules that were later found to be built for another `struct sk_buff` layout, so it may not be a limit of the bus; until it is tested again with the rebuilt modules, `start_usb_eth.sh` loads no network driver while such a device is on the bus and logs `runs at full or low speed (USB 1.1)`. Check the speed with `cat /sys/bus/usb/devices/*/speed` (`480` is high speed, `12` full speed).
+>
+> The modules in `payload/modules` reach a Hub only with `build/deploy_hub.py` (it copies each changed module to `/cache/modules`): an OTA update carries no kernel modules, so a Hub updated over the air keeps the modules it had.
 
-| Chipset Family | Example USB IDs | Driver | Notes |
+| Chipset Family | USB Vendor:Product IDs | Driver Modules | Notes |
 | :--- | :--- | :--- | :--- |
-| **Realtek RTL8152 / RTL8153** | `0BDA:8152`, `0BDA:8153`, `2357:0601` | `r8152` | Tested on the stock kernel (`0BDA:8152`, `0BDA:8153`). Not yet tested on Linux 6.18. |
-| **ASIX AX88772 / AX88772B / AX88178** | `0B95:7720`, `0B95:772A`, `0B95:772B`, `0B95:1780`, `077B:2226`, `0846:1040` | `asix` | Not yet tested on Linux 6.18. |
-| **ASIX AX88179 / AX88178A** | `0B95:1790`, `0B95:178A` | `ax88179_178a` | Gigabit (the Hub's USB 2.0 port limits it). Not tested on a Hub. |
-| **SMSC / Microchip LAN95xx** | `0424:9500`, `0424:EC00`, `0424:9505` | `smsc95xx` | Not tested on a Hub. |
-| **Davicom DM96xx** | `0A46:9601`, `0A46:9620` | `dm9601` | Not tested on a Hub. |
-| **USB CDC-Ethernet / CDC-NCM** | Class `02` Subclass `06` / `0D` | `cdc_ether`, `cdc_ncm` | Phones, docks and generic adapters. Not tested on a Hub. |
-| **Realtek RTL8150** | `0BDA:8150` | `rtl8150` | A USB 1.1 (full speed) device: no driver is loaded for it while the guard above is in place. |
+| **Realtek RTL8152 / RTL8153** | `0BDA:8152`, `0BDA:8153`, `2357:0601` | `r8152.ko` + `eth_fix` | **Tested & verified** (`0BDA:8152`, `0BDA:8153`). 10/100M Fast Ethernet. Automatic checksum fix applied on load. |
+| **ASIX AX88772 / AX88772B / AX88178** | `0B95:7720`, `0B95:772A`, `0B95:772B`, `0B95:1720`, `0B95:1780`, `077B:2226`, `0846:1040` | `usbnet.ko`, `asix.ko` | Common in generic USB-to-LAN adapters. Standard software checksumming. AX88772B (patched in by `build/patches/usb_net/asix-ax88772b.patch`): MAC address read from the EEPROM. It bound and opened on a Hub with an earlier build of these modules; with the shipped build no adapter has been bound and no network traffic tested. The other ASIX IDs are not tested on a Hub. |
+| **SMSC / Microchip LAN9500** | `0424:9500`, `0424:EC00` | `usbnet.ko`, `smsc95xx.ko` | Standard embedded Ethernet chipset. Not tested on a Hub. |
+| **Davicom DM9601** | `0A46:9601`, `0A46:0268`, `0A46:6688`, `0A46:8515` | `usbnet.ko`, `dm9601.ko` | Common low-cost 10/100 adapters. Not tested on a Hub. |
+| **USB CDC-Ethernet (Standard)** | Any USB device with Class `02` Subclass `06` | `usbnet.ko`, `cdc_ether.ko` | Standard Linux USB Communication Device Class. Not tested on a Hub. |
+| **Realtek RTL8150** | `0BDA:8150` | `rtl8150.ko` | Legacy 10/100M adapter. The RTL8150 is a USB 1.1 (full speed) device, so `start_usb_eth.sh` loads no driver for it (see the warning above). |
 
 ---
 
@@ -144,13 +145,9 @@ On Linux the user needs read and write access to the Hub's USB device node (or r
 Windows and macOS need no driver. `python tools/root_hub_usb.py --skip-fw-check
 --wifi-only --no-reboot --wifi-ssid "YourNetworkName"` does the same, with extra LAN checks.
 
-Only the Wi-Fi network (and, on a Hub with no `authorized_keys` file, an initial Ed25519 SSH
-public key via `python tools/set_wifi_usb.py --ssh-key <pubkey>`) can be set this way: the Wi-Fi
-password is never sent back, a key installed over USB can be replaced over USB only until
-`authorized_keys` is changed (or the setup service or Hub restarts), any other existing
-`authorized_keys` cannot be overwritten over USB, and every other request of the stock USB protocol (boot trigger, factory
-reset, firmware) is refused. The same works in the Hub's emergency boot mode (after more than five
-failed boots) and after a hardware factory reset on Linux 6.18.
+Only the Wi-Fi network can be read and set this way: the password is never sent back, and every
+other request of the stock USB protocol (SSH upload, boot trigger, factory reset, firmware) is
+refused. The same works in the Hub's emergency boot mode (after more than five failed boots).
 
 Like the stock firmware, the Hub answers any computer on its USB port without a login: it can
 read the network name and address and set another network (each failed attempt takes the Hub off
@@ -246,7 +243,7 @@ cat /tmp/harmony-network.log
 ### Offload Check
 If connecting over Ethernet shows successful TCP handshakes but hangs on data reception, ensure `eth_fix` has executed:
 ```bash
-/data/harmony/bin/hub_util eth_fix eth2
+/data/harmony/bin/eth_fix eth2
 # Expected output: [+] eth2: TX checksum offload disabled
 ```
 This is automatically handled by `start_usb_eth.sh` and `network_manager.sh`.

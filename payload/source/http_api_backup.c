@@ -1,16 +1,12 @@
 #include "http_api_backup.h"
 #include "http_util.h"
 #include "http_auth.h"
-#include "ha_bridge.h"
-#include "ha_catalog.h"
 #include "config_store.h"
-#include "config_sanitize.h"
 #include "resource_cache.h"
 #include "bt_common.h"
 #include "hub_cmd.h"
 #include "cJSON.h"
 #include "rf_slot_table.h"
-#include "http_api_ota.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,9 +23,6 @@ struct import_file {
     const char *path;
     char *text;
     size_t len;
-    /* devices: the file's tree, checked and sanitized; its Home Assistant devices are settled
-     * and the text printed under the write lock (import_finish_devices) */
-    cJSON *devices_tree;
 };
 
 /* Sections that hold a JSON object; the others (network, wifi, auth, hub_id) are text files */
@@ -48,16 +41,11 @@ static int import_is_json_section(const char *key) {
 /* The text for one section's file. A JSON section must be an object, sent as an object or as a
  * string that parses completely to one; devices needs a "devices" array and activities an
  * "activities" array. Returns 1 when out is ready, 0 when there is nothing to write (the empty
- * list an export puts in for a file it could not read), -1 when the section is not valid, -2 when
- * devices or activities would be CONFIG_FILE_MAX_BYTES or more. */
-/* Why an import was refused when that is not the section's form (a Home Assistant device's name) */
-static char g_import_refusal[256];
-
+ * list an export puts in for a file it could not read), -1 when the section is not valid. */
 static int import_prepare(const char *key, const char *path, const cJSON *sec, struct import_file *out) {
     out->path = path;
     out->text = NULL;
     out->len = 0;
-    out->devices_tree = NULL;
     if (strcmp(key, "rf_slot_map") == 0) {
         /* six different pipes 1..6, the check hub_rf makes at its start: anything else became
          * the file, and hub_rf then dropped the table (slots and pipes the same), moving the
@@ -88,34 +76,7 @@ static int import_prepare(const char *key, const char *path, const cJSON *sec, s
     const char *list = strcmp(key, "devices") == 0 ? "devices" : strcmp(key, "activities") == 0 ? "activities" : NULL;
     if (list && obj && cJSON_IsArray(obj) && cJSON_GetArraySize(obj) == 0) {
         rc = 0;
-    } else if (list && obj && cJSON_IsObject(obj) && cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(obj, list))) {
-        /* sanitized and written as config_store_save() writes it, under the same limit: the
-         * sanitizer adds fields (every code as keyCode and raw), so a section measured as sent
-         * could pass and the next save then write a file over the limit; a later save compares
-         * with this layout, and the readers load less than CONFIG_FILE_MAX_BYTES */
-        cJSON *tree = parsed ? parsed : cJSON_Duplicate(obj, 1);
-        if (tree && strcmp(key, "devices") == 0) {
-            /* sanitized here, without the lock; the Home Assistant devices (API.md 12.3) and the
-             * text come under it (import_finish_devices) */
-            sanitize_devices_json_for_import(tree);
-            out->devices_tree = tree;
-            if (tree == parsed) parsed = NULL;
-            return 1;
-        }
-        if (tree) {
-            sanitize_activities_json(tree);
-            out->text = cJSON_Print(tree);
-            if (tree != parsed) cJSON_Delete(tree);
-        }
-        if (out->text && strlen(out->text) >= CONFIG_FILE_MAX_BYTES) {
-            free(out->text);
-            out->text = NULL;
-            rc = -2;
-        } else if (out->text) {
-            out->len = strlen(out->text);
-            rc = 1;
-        }
-    } else if (obj && cJSON_IsObject(obj) && !list) {
+    } else if (obj && cJSON_IsObject(obj) && (!list || cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(obj, list)))) {
         if (cJSON_IsString(sec)) out->text = strdup(sec->valuestring);
         else out->text = cJSON_PrintUnformatted(sec);
         if (out->text) {
@@ -165,75 +126,7 @@ static int import_commit(const struct import_file *files, int n) {
 }
 
 static void import_free(struct import_file *files, int n) {
-    for (int i = 0; i < n; i++) {
-        free(files[i].text);
-        cJSON_Delete(files[i].devices_tree);
-    }
-}
-
-/* Under the config store's write lock: the stored Home Assistant devices against the file's
- * (ha_import_merge, 12.3 "Import"), then the text, under the same limit as a save. 1 ready, -1
- * refused (the reason in g_import_refusal), -2 too large. *took: the import takes Home Assistant
- * devices (a Hub without them); haNextId is raised above their ids before anything is written. */
-static int import_finish_devices(struct import_file *f, int *took) {
-    cfg_snap_t *snap = NULL;
-    const cJSON *stored = config_store_devices_acquire(&snap);
-    cJSON *retired = ha_bridge_retired_copy();
-    long taken_max = 0;
-    int have_instance = ha_bridge_have_instance();
-    int stored_ha = 0;
-    ha_counts(stored, &stored_ha, NULL);
-    int hrc = ha_import_merge(f->devices_tree, stored, retired, have_instance, &taken_max,
-                              g_import_refusal, sizeof(g_import_refusal));
-    cJSON_Delete(retired);
-    config_store_release(&snap);
-    if (hrc != 0) return -1;
-    /* taken: the Hub had none and no instance, and the merged tree has some. Not from taken_max,
-     * which only counts numeric ids: a file's "ha_a" is taken too. */
-    int n_ha = 0;
-    ha_counts(f->devices_tree, &n_ha, NULL);
-    *took = n_ha > 0 && stored_ha == 0 && !have_instance;
-    f->text = cJSON_Print(f->devices_tree);
-    cJSON_Delete(f->devices_tree);
-    f->devices_tree = NULL;
-    if (!f->text) return -1;
-    if (strlen(f->text) >= CONFIG_FILE_MAX_BYTES) {
-        free(f->text);
-        f->text = NULL;
-        return -2;
-    }
-    f->len = strlen(f->text);
-    /* written before the commit; when the commit then fails, haImportPending and the raised
-     * haNextId stay: harmless, the next catalog or a forget ends the wait, and an id skipped by
-     * haNextId is only an unused number */
-    if (*took && ha_bridge_import_took(taken_max) != 0) {
-        snprintf(g_import_refusal, sizeof(g_import_refusal), "ha_bridge.json could not be written");
-        return -3;
-    }
-    return 1;
-}
-
-/* The checked files, before the commit: takes the write lock (0 when a catalog is applied: the
- * 409 is the caller's) and settles the devices file under it. Leaves *refused, *refused_large
- * or *write_failed set when that went wrong; the lock is held whenever 1 is returned. */
-static int import_lock(struct import_file *files, int n, const char **refused, int *refused_large,
-                       int *write_failed, int *devices_in, int *ha_taken) {
-    if (config_store_lock_for_write() != 0) return 0;
-    for (int i = 0; i < n; i++) {
-        if (!files[i].devices_tree) continue;
-        *devices_in = 1;
-        int took = 0;
-        int r = import_finish_devices(&files[i], &took);
-        *ha_taken = took;
-        if (r == -3) {
-            *write_failed = 1;
-        } else if (r < 0) {
-            *refused = "devices";
-            *refused_large = r == -2;
-        }
-        break;
-    }
-    return 1;
+    for (int i = 0; i < n; i++) free(files[i].text);
 }
 
 /* The Bluetooth devices that have a host, in the shape of the retired bt-devices.json:
@@ -506,12 +399,6 @@ static int backup_handle(int client_fd, const char *method, const char *clean_pa
 
     /* Route: POST /import */
     if (strcmp(clean_path, "/import") == 0 && strcmp(method, "POST") == 0) {
-        /* The body is parsed and checked first, without the lock. The write lock is taken only
-         * for the check of the Home Assistant devices, the commit and the reload: no other writer
-         * between them; refused at once while a catalog is applied (API.md 12.1). */
-        int locked = 0, gate_refused = 0, devices_in = 0;
-        int ha_taken = 0; /* the import took Home Assistant devices (12.3 "Import on a Hub without them") */
-        g_import_refusal[0] = '\0';
         cJSON *params = parse_request_params(body);
         int success = 0;
         /* Every section is checked and turned into its file's text before anything is written:
@@ -520,12 +407,10 @@ static int backup_handle(int client_fd, const char *method, const char *clean_pa
         /* every file section of the bundle plus the two Bluetooth key files, with room; a section
          * is refused rather than written past the end (it was 16 for 21 possible files) */
         struct import_file files[28];
-        memset(files, 0, sizeof(files));
         const int files_max = (int)(sizeof(files) / sizeof(files[0]));
         int slot_map_restored = 0; /* the import changes the slot table: hub_rf restarts after it */
         int nfiles = 0;
         const char *refused = NULL; /* the section that is not valid */
-        int refused_large = 0;      /* refused is a section over CONFIG_FILE_MAX_BYTES: 413 */
         int write_failed = 0;
         int auth_before = 0; /* an import that turns authentication on answers what to check */
         /* the accounts before: an imported name that is new must not get the tokens a deleted
@@ -600,10 +485,7 @@ static int backup_handle(int client_fd, const char *method, const char *clean_pa
                              * number, cut to its first digits: skipped, not restored cut */
                             if (strcmp(b_files[i].key, "hub_id") == 0 && !cJSON_IsString(sec)) continue;
                             int pr = import_prepare(b_files[i].key, b_files[i].path, sec, &files[nfiles]);
-                            if (pr < 0) {
-                                refused = b_files[i].key;
-                                refused_large = pr == -2;
-                            }
+                            if (pr < 0) refused = b_files[i].key;
                             else if (pr > 0) {
                                 nfiles++;
                                 if (strcmp(b_files[i].key, "rf_slot_map") == 0)
@@ -621,11 +503,11 @@ static int backup_handle(int client_fd, const char *method, const char *clean_pa
                             refused = "btstack_keys";
                         } else {
                             /* the same keys under both names; the second copy owns its buffer */
-                            files[nfiles++] = (struct import_file){ "/data/harmony/btstack_keys.tlv", (char *)raw_keys, klen, NULL };
+                            files[nfiles++] = (struct import_file){ "/data/harmony/btstack_keys.tlv", (char *)raw_keys, klen };
                             char *copy = (char *)malloc(klen);
                             if (copy) {
                                 memcpy(copy, raw_keys, klen);
-                                files[nfiles++] = (struct import_file){ "/data/harmony/btstack_keys.bin", copy, klen, NULL };
+                                files[nfiles++] = (struct import_file){ "/data/harmony/btstack_keys.bin", copy, klen };
                             } else {
                                 refused = "btstack_keys";
                             }
@@ -633,12 +515,7 @@ static int backup_handle(int client_fd, const char *method, const char *clean_pa
                     }
 
                     if (!refused) {
-                        locked = import_lock(files, nfiles, &refused, &refused_large, &write_failed, &devices_in, &ha_taken);
-                        gate_refused = !locked;
-                    }
-                    if (locked && !refused && !write_failed) {
                         if (import_commit(files, nfiles) != 0) {
-                            /* haImportPending, when set above, stays: harmless (import_finish_devices) */
                             write_failed = 1;
                         } else {
                             sync();
@@ -653,7 +530,6 @@ static int backup_handle(int client_fd, const char *method, const char *clean_pa
                             int tmp_en = 0;
                             int tmp_c = load_user_accounts(tmp_u, MAX_HTTP_USERS, &tmp_en);
                             if (tmp_c > 0) save_user_accounts(tmp_u, tmp_c, tmp_en);
-                            ota_channel_drop_dev_if_auth_off();
                             if (http_tokens_remove_new_names(users_before, count_before, tmp_u, tmp_c) != 0) tokens_left = 1;
                             if (!auth_before && tmp_en && tmp_c > 0) {
                                 import_check = cJSON_CreateObject();
@@ -690,19 +566,13 @@ static int backup_handle(int client_fd, const char *method, const char *clean_pa
 
                 if (file_to_write) {
                     /* the empty list counts as not valid here: there is nothing else to restore */
-                    int pr = import_prepare(key, file_to_write, p_pay, &files[0]);
-                    if (pr <= 0) {
+                    if (import_prepare(key, file_to_write, p_pay, &files[0]) <= 0) {
                         refused = tgt;
-                        refused_large = pr == -2;
                     } else {
                         nfiles = 1;
                         if (strcmp(tgt, "rf_slot_map") == 0) slot_map_restored = slot_table_changes(&files[0]);
-                        locked = import_lock(files, nfiles, &refused, &refused_large, &write_failed, &devices_in, &ha_taken);
-                        gate_refused = !locked;
-                        if (locked && !refused && !write_failed) {
-                            if (import_commit(files, nfiles) != 0) write_failed = 1;
-                            else success = 1;
-                        }
+                        if (import_commit(files, nfiles) != 0) write_failed = 1;
+                        else success = 1;
                     }
                     if (success) {
                         invalidate_device_list_cache();
@@ -722,7 +592,6 @@ static int backup_handle(int client_fd, const char *method, const char *clean_pa
                             int tmp_en = 0;
                             int tmp_c = load_user_accounts(tmp_u, MAX_HTTP_USERS, &tmp_en);
                             if (tmp_c > 0) save_user_accounts(tmp_u, tmp_c, tmp_en);
-                            ota_channel_drop_dev_if_auth_off();
                             if (http_tokens_remove_new_names(users_before, count_before, tmp_u, tmp_c) != 0) tokens_left = 1;
                             if (!auth_before && tmp_en && tmp_c > 0) {
                                 import_check = cJSON_CreateObject();
@@ -734,30 +603,16 @@ static int backup_handle(int client_fd, const char *method, const char *clean_pa
                 }
             }
             import_free(files, nfiles);
-            if (gate_refused) {
-                cJSON_Delete(params);
-                send_json_error(client_fd, 409, CATALOG_APPLYING_MSG);
-                close(client_fd);
-                return 1;
-            }
             if (refused) {
-                char msg[sizeof(g_import_refusal) + 64];
-                if (refused_large)
-                    snprintf(msg, sizeof(msg), "Import refused, nothing was changed: '%s' would take 1 MB or more, "
-                             "more than the Hub can read back", refused);
-                else if (g_import_refusal[0])
-                    snprintf(msg, sizeof(msg), "Import refused, nothing was changed: %s", g_import_refusal);
-                else
-                    snprintf(msg, sizeof(msg), "Import refused, nothing was changed: '%s' is not valid", refused);
+                char msg[96];
+                snprintf(msg, sizeof(msg), "Import refused, nothing was changed: '%s' is not valid", refused);
                 cJSON_Delete(params);
-                if (locked) config_store_unlock();
-                send_json_error(client_fd, refused_large ? 413 : 400, msg);
+                send_json_error(client_fd, 400, msg);
                 close(client_fd);
                 return 1;
             }
             if (write_failed) {
                 cJSON_Delete(params);
-                if (locked) config_store_unlock();
                 send_json_error(client_fd, 500, "Import failed: could not write the files");
                 close(client_fd);
                 return 1;
@@ -765,14 +620,6 @@ static int backup_handle(int client_fd, const char *method, const char *clean_pa
             cJSON_Delete(params);
         }
 
-        /* a Home Assistant device or command the imported files no longer name goes (12.3) */
-        /* not after an import that took Home Assistant devices: they are kept, out of the export,
-         * until the first catalog finds them by key (12.3 "Import on a Hub without them") */
-        int pruned = 0;
-        if (success && !ha_taken) pruned = ha_bridge_prune_after_save() > 0;
-        if (locked) config_store_unlock();
-        ha_bridge_drop_pages();
-        if (success && devices_in && !pruned) ha_bridge_changed(); /* devices, notExported (12.6) */
         cJSON *resp = cJSON_CreateObject();
         cJSON_AddBoolToObject(resp, "ok", success);
         cJSON_AddStringToObject(resp, "message", success ? "Restored successfully" : "Import failed");
@@ -797,47 +644,20 @@ static int backup_handle(int client_fd, const char *method, const char *clean_pa
 
 /* One import or export at a time: each holds the whole configuration in memory several times
  * (request body, parsed tree, printed sections), and several at once could run the Hub out of
- * memory. The slot is held until the answer is sent. A request that finds it taken tries again
- * for up to BACKUP_BUSY_WAIT_MS, then gets 409: a client that sends its next import or export as
- * soon as it has an answer must not be refused because the request it was answered by has not
- * freed the slot yet. The wait is timed on the monotonic clock (a clock step cannot stretch it)
- * and never blocks in the lock. */
-#define BACKUP_BUSY_WAIT_MS 1000
-#define BACKUP_BUSY_RETRY_MS 20
+ * memory. A second one gets 409. */
 static pthread_mutex_t g_backup_busy = PTHREAD_MUTEX_INITIALIZER;
-
-static long long backup_now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
-}
-
-static int backup_take_slot(void) {
-    long long until = backup_now_ms() + BACKUP_BUSY_WAIT_MS;
-    for (;;) {
-        if (pthread_mutex_trylock(&g_backup_busy) == 0) return 1;
-        if (backup_now_ms() >= until) return 0;
-        usleep(BACKUP_BUSY_RETRY_MS * 1000);
-    }
-}
 
 int http_api_backup_handle(int client_fd, const char *method, const char *clean_path,
                            const char *query, const char *body, const char *req) {
     int is_backup = (strncmp(clean_path, "/export/", 8) == 0 && strcmp(method, "GET") == 0) ||
                     (strcmp(clean_path, "/import") == 0 && strcmp(method, "POST") == 0);
     if (!is_backup) return 0;
-    if (!backup_take_slot()) {
+    if (pthread_mutex_trylock(&g_backup_busy) != 0) {
         send_json_error(client_fd, 409, "Another import or export is running");
         close(client_fd);
         return 1;
     }
     int handled = backup_handle(client_fd, method, clean_path, query, body, req);
-#ifdef TEST_HARNESS
-    /* widens the window between the answer and the end of the request, so the test can send its
-     * next import or export inside it */
-    const char *d = getenv("HARMONY_TEST_BACKUP_DONE_DELAY_MS");
-    if (d && *d) usleep((useconds_t)strtoul(d, NULL, 10) * 1000);
-#endif
     pthread_mutex_unlock(&g_backup_busy);
     return handled;
 }

@@ -26,7 +26,6 @@
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
-#include <sys/utsname.h>
 
 #ifndef AF_BLUETOOTH
 #define AF_BLUETOOTH 31
@@ -40,10 +39,6 @@
 #define HCI_CHANNEL_RAW 0
 #endif
 
-#ifndef HCI_CHANNEL_USER
-#define HCI_CHANNEL_USER 1
-#endif
-
 #ifndef SOL_HCI
 #define SOL_HCI 0
 #endif
@@ -54,10 +49,6 @@
 
 #ifndef HCIDEVUP
 #define HCIDEVUP _IOW('H', 201, int)
-#endif
-
-#ifndef HCIDEVDOWN
-#define HCIDEVDOWN _IOW('H', 202, int)
 #endif
 
 #ifndef HCISETRAW
@@ -141,12 +132,6 @@ static int hci_transport_linux_open(void) {
     struct hci_filter flt;
 
     int bound = 0;
-    int is_user_channel = 0;
-    struct utsname u;
-    int is_linux_2_6 = 0;
-    if (uname(&u) == 0 && strncmp(u.release, "2.6.", 4) == 0) {
-        is_linux_2_6 = 1;
-    }
     for (int retry = 0; retry < 15; retry++) {
         hci_socket = socket(AF_BLUETOOTH, SOCK_RAW, BTPROTO_HCI);
         if (hci_socket < 0) {
@@ -158,36 +143,21 @@ static int hci_transport_linux_open(void) {
         fcntl(hci_socket, F_SETFD, FD_CLOEXEC);
         fcntl(hci_socket, F_SETFL, fcntl(hci_socket, F_GETFL, 0) | O_NONBLOCK);
 
-        // On legacy Linux 2.6.31, HCI_CHANNEL_USER does not exist (sockaddr_hci has no channel field),
-        // and binding after HCIDEVDOWN leaves the device down. Use HCI_CHANNEL_RAW with HCIDEVUP.
-        // On modern kernels (Linux 3.x+ / 6.x), use HCI_CHANNEL_USER (exclusive access without kernel
-        // L2CAP/ACL interference). The kernel requires the device to be down before bind().
+        // Bring up adapter if needed
+        ioctl(hci_socket, HCIDEVUP, hci_transport_config_linux->device_id);
+
         memset(&addr, 0, sizeof(addr));
         addr.hci_family = AF_BLUETOOTH;
         addr.hci_dev = (unsigned short)hci_transport_config_linux->device_id;
+        addr.hci_channel = HCI_CHANNEL_RAW;
 
-        if (is_linux_2_6) {
-            ioctl(hci_socket, HCIDEVUP, hci_transport_config_linux->device_id);
-            addr.hci_channel = HCI_CHANNEL_RAW;
-            if (bind(hci_socket, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-                bound = 1;
-                is_user_channel = 0;
-                break;
-            }
-        } else {
-            ioctl(hci_socket, HCIDEVDOWN, hci_transport_config_linux->device_id);
-            addr.hci_channel = HCI_CHANNEL_USER;
-            if (bind(hci_socket, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
-                bound = 1;
-                is_user_channel = 1;
-                break;
-            }
+        if (bind(hci_socket, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
+            bound = 1;
+            break;
         }
 
-        /* the radio is still being set up at boot (rcS.local): one line, not one per second */
-        if (retry == 0)
-            fprintf(stderr, "[hci_transport_linux] Waiting up to 15 s for hci%u (%s)\n", addr.hci_dev,
-                    strerror(errno));
+        fprintf(stderr, "[hci_transport_linux] Waiting for hci%u to appear (%d/15): %s\n",
+                addr.hci_dev, retry + 1, strerror(errno));
         close(hci_socket);
         hci_socket = -1;
         if (retry < 14) sleep(1);
@@ -198,37 +168,27 @@ static int hci_transport_linux_open(void) {
                 (unsigned short)hci_transport_config_linux->device_id, strerror(errno));
         return -1;
     }
+    fprintf(stderr, "[hci_transport_linux] Bound socket to hci%u (RAW channel)\n", addr.hci_dev);
 
-    if (is_user_channel) {
-        char bmsg[128];
-        snprintf(bmsg, sizeof(bmsg), "[hci_transport_linux] Bound socket to hci%u (USER channel - exclusive access)", addr.hci_dev);
-        fprintf(stderr, "%s\n", bmsg);
-        log_msg(bmsg);
+    // Disable kernel L2CAP/ACL processing so kernel doesn't interfere or disconnect links
+    if (ioctl(hci_socket, HCISETRAW, 1) < 0) {
+        fprintf(stderr, "[hci_transport_linux] Note: ioctl HCISETRAW returned: %s (errno=%d)\n", strerror(errno), errno);
     } else {
-        fprintf(stderr, "[hci_transport_linux] Bound socket to hci%u (RAW channel)\n", addr.hci_dev);
+        fprintf(stderr, "[hci_transport_linux] HCISETRAW enabled: kernel Bluetooth processing disabled\n");
+        log_msg("[hci_transport_linux] HCISETRAW enabled: kernel Bluetooth processing disabled");
+    }
 
-        // Disable kernel L2CAP/ACL processing so kernel doesn't interfere or disconnect links. Linux
-        // dropped HCISETRAW (3.x and later answer EOPNOTSUPP): only another error is worth a line.
-        if (ioctl(hci_socket, HCISETRAW, 1) < 0) {
-            if (errno != EOPNOTSUPP && errno != ENOTSUP && errno != ENOTTY && errno != EINVAL)
-                fprintf(stderr, "[hci_transport_linux] ioctl HCISETRAW failed: %s\n", strerror(errno));
-        } else {
-            fprintf(stderr, "[hci_transport_linux] HCISETRAW enabled: kernel Bluetooth processing disabled\n");
-            log_msg("[hci_transport_linux] HCISETRAW enabled: kernel Bluetooth processing disabled");
-        }
+    // Configure filter so kernel forwards incoming events and ACL data
+    memset(&flt, 0, sizeof(flt));
+    flt.type_mask = (1 << HCI_COMMAND_PKT) | (1 << HCI_ACLDATA_PKT) | (1 << HCI_EVENT_PKT);
+    flt.event_mask[0] = 0xffffffff;
+    flt.event_mask[1] = 0xffffffff;
+    flt.opcode = 0;
 
-        // Configure filter so kernel forwards incoming events and ACL data
-        memset(&flt, 0, sizeof(flt));
-        flt.type_mask = (1 << HCI_COMMAND_PKT) | (1 << HCI_ACLDATA_PKT) | (1 << HCI_EVENT_PKT);
-        flt.event_mask[0] = 0xffffffff;
-        flt.event_mask[1] = 0xffffffff;
-        flt.opcode = 0;
-
-        if (setsockopt(hci_socket, SOL_HCI, HCI_FILTER, &flt, sizeof(flt)) < 0) {
-            fprintf(stderr, "[hci_transport_linux] Failed to set HCI_FILTER: %s\n", strerror(errno));
-        } else {
-            fprintf(stderr, "[hci_transport_linux] HCI_FILTER enabled successfully\n");
-        }
+    if (setsockopt(hci_socket, SOL_HCI, HCI_FILTER, &flt, sizeof(flt)) < 0) {
+        fprintf(stderr, "[hci_transport_linux] Failed to set HCI_FILTER: %s\n", strerror(errno));
+    } else {
+        fprintf(stderr, "[hci_transport_linux] HCI_FILTER enabled successfully\n");
     }
 
     btstack_run_loop_set_data_source_fd(&hci_transport_linux_data_source, hci_socket);

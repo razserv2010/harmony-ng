@@ -55,7 +55,7 @@ $R font --ttf Inter-Medium.ttf --px 12 --height 15 --baseline 12 -o main.faa
 
 `rasterize` also takes `--pad F`: the share of the size left empty on each side (default 0).
 
-`render` options: `--theme NAME`, `--layout list|grid|carousel` (the home layout; the theme's when unset), `--view` (`activities`, `menu` (the status bar menu open over the activities), `hint` (the one-time key hint), `link` (the RF link panel), `charging` (the page shown after docking), `commands`, `numpad` (the running activity's number pad, the key at `--select` selected when the bottom keys drive the screen), `gestures` (the running activity's gesture screen), `devices`, `device` (the device at `--select`), `settings`, `pairing`, `not-paired`, `sync`, the activity Help pages `help-wait`, `help-question` and `help-done`, and the Sleep Timer screen `sleep` (no timer) and `sleep-on` (28 minutes left, with the status bar icon; `--select` 0..7 a duration, 8 Cancel), which need `--active`), `--scroll PX` (the home pages or a list dragged PX pixels, as in the middle of a drag; negative towards the next page or rows), `--select N`, `--active ID`, `--icons DIR`, `--time HH:MM`, `--battery PCT`, `--usb`, `--charging`, `--no-hub`, `--link-loss PCT` (share of link reports and Hub replies lost), `--hub-silent` (link up, Hub not answering), `--scale N`.
+`render` options: `--theme NAME`, `--layout list|grid|carousel` (the home layout; the theme's when unset), `--view` (`activities`, `menu` (the status bar menu open over the activities), `hint` (the one-time key hint), `link` (the RF link panel), `charging` (the page shown after docking), `commands`, `devices`, `device` (the device at `--select`), `settings`, `pairing`, `not-paired`, `sync`, and the activity Help pages `help-wait`, `help-question` and `help-done`, which need `--active`), `--scroll PX` (the home pages or a list dragged PX pixels, as in the middle of a drag; negative towards the next page or rows), `--select N`, `--active ID`, `--icons DIR`, `--time HH:MM`, `--battery PCT`, `--usb`, `--charging`, `--no-hub`, `--link-loss PCT` (share of link reports and Hub replies lost), `--hub-silent` (link up, Hub not answering), `--scale N`.
 
 ## Themes
 
@@ -64,7 +64,7 @@ python3 tools/remote_render/build_theme.py                 # every theme in remo
 python3 tools/remote_render/build_theme.py dark --tar frontend/public/assets/themes   # also the web UI's copies
 ```
 
-Builds the theme packages the remote reads from `/data/themes/<name>/` from `remote/themes/<name>/theme.json` and `sources.json`. The sources name icons and fonts in `icon_sets.json`; the script reads them, at pinned versions, from `build/vendor/theme-sources` (never downloads; `THEME_FETCH=1` downloads a file that is not there yet, see `build/vendor/README.md`), rasterises the icons, converts the fonts and adds their licences. `build/compile_all.sh remote` builds the themes into the remote package and OTA package; `--tar` writes the copies the web UI's screen preview loads.
+Builds the theme packages the remote reads from `/data/themes/<name>/` from `remote/themes/<name>/theme.json` and `sources.json`. The sources name icons and fonts in `icon_sets.json`; the script downloads them at pinned versions (cached under `build/tmp/remote-render/svg`), rasterises the icons, converts the fonts and adds their licences. `build/compile_all.sh remote` builds the themes into the remote package and OTA package; `--tar` writes the copies the web UI's screen preview loads.
 
 Options: `-o DIR` / `--out DIR` (where the packages go, default `build/tmp/remote-themes`), `--work DIR` (build directory with the host renderer and the download cache, default `build/tmp/remote-render`), `--themes DIR` (theme sources, default `remote/themes`), `--tar DIR` (also writes `<name>.tar` for each theme and the theme list `index.json` there). A run without theme names also removes packages in the output directory whose theme no longer exists.
 
@@ -76,7 +76,7 @@ The icon sets and fonts the themes use:
 | [Tabler Icons](https://github.com/tabler/tabler-icons) | MIT |
 | [Simple Icons](https://github.com/simple-icons/simple-icons) | CC0 1.0; logos remain trademarks of their owners |
 | [Fluent Emoji](https://github.com/microsoft/fluentui-emoji) | MIT. Defined in `icon_sets.json` as a comparison set; no shipped theme uses it. |
-| Harmony-NG theme icons (`remote/themes/icons/`) | MIT (the project's own icons) |
+| Harmony NG theme icons (`remote/themes/icons/`) | MIT (the project's own icons) |
 | [Inter](https://github.com/rsms/inter) (fonts) | SIL Open Font License 1.1 |
 
 ## Vendored files

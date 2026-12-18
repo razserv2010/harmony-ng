@@ -1,14 +1,12 @@
 #define _GNU_SOURCE
 #include "http_api_activities.h"
 #include "http_util.h"
-#include "ha_bridge.h"
 #include "config_store.h"
 #include "config_sanitize.h"
 #include "orchestrator.h"
 #include "hw_action.h"
 #include "ws_server.h"
 #include "hub_ws.h"
-#include "sleep_timer.h"
 #include "cJSON.h"
 
 #include <stdio.h>
@@ -19,9 +17,6 @@
 #include <pthread.h>
 #include <time.h>
 #include "http_api_devices.h"
-
-/* The longest a Test Live request runs (POST /api/activity-test-sequence) */
-#define TEST_LIVE_MAX_MS 300000
 
 static cJSON *build_activity_steps_cjson(const char *seq_text) {
     cJSON *arr = cJSON_CreateArray();
@@ -40,11 +35,11 @@ static cJSON *build_activity_steps_cjson(const char *seq_text) {
         while (*p == '\n' || *p == '\r') p++;
         if (!line[0]) continue;
 
-        char type[32] = {0}, dev_id[32] = {0}, cmd[80] = {0}, del_str[32] = {0}, hold_str[32] = {0};
-        char *f[5] = { type, dev_id, cmd, del_str, hold_str };
+        char type[32] = {0}, dev_id[32] = {0}, cmd[80] = {0}, del_str[32] = {0};
+        char *f[4] = { type, dev_id, cmd, del_str };
         int fi = 0;
         char *lp = line;
-        while (fi < 5 && *lp) {
+        while (fi < 4 && *lp) {
             char *sep = strchr(lp, '|');
             if (sep) {
                 *sep = '\0';
@@ -88,8 +83,6 @@ static cJSON *build_activity_steps_cjson(const char *seq_text) {
             cJSON_AddStringToObject(step, "deviceId", dev_id);
             cJSON_AddStringToObject(step, "command", cmd);
             cJSON_AddNumberToObject(step, "delay", delay_ms >= 0 ? delay_ms : 0);
-            int hold_ms = atoi(hold_str);
-            if (hold_ms > 0) cJSON_AddNumberToObject(step, "hold", hold_ms); /* config_sanitize.c caps it */
         }
         cJSON_AddItemToArray(arr, step);
     }
@@ -268,14 +261,13 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
     if ((strcmp(clean_path, "/api/activity") == 0 || strcmp(clean_path, "/api/current_activity") == 0) &&
         strcmp(method, "GET") == 0) {
         cJSON *aj = cJSON_CreateObject();
-        orch_status_t os; /* one reading: a field taken before a hand-off and one after it made an idle Hub */
-        orch_get_status(&os);
-        cJSON_AddStringToObject(aj, "activity", os.activity);
-        cJSON_AddNumberToObject(aj, "state", (int)os.state);
-        cJSON_AddBoolToObject(aj, "busy", os.busy ? 1 : 0);
-        if (os.queued[0]) cJSON_AddStringToObject(aj, "queued", os.queued);
+        cJSON_AddStringToObject(aj, "activity", orch_get_current_activity());
+        cJSON_AddNumberToObject(aj, "state", (int)orch_get_state());
+        cJSON_AddBoolToObject(aj, "busy", orch_is_busy() ? 1 : 0);
+        char queued[32];
+        if (orch_get_queued_activity(queued, sizeof(queued))) cJSON_AddStringToObject(aj, "queued", queued);
         else cJSON_AddNullToObject(aj, "queued");
-        cJSON_AddBoolToObject(aj, "sending", os.sending ? 1 : 0);
+        cJSON_AddBoolToObject(aj, "sending", orch_is_sending() ? 1 : 0);
         send_cjson_resp(client_fd, 200, aj);
         cJSON_Delete(aj);
         close(client_fd);
@@ -409,56 +401,6 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
         cJSON_Delete(req_j);
         if (code == 200) send_cjson_resp(client_fd, 200, resp);
         else send_json_error(client_fd, code, help_error_text(resp));
-        cJSON_Delete(resp);
-        close(client_fd);
-        return 1;
-    }
-
-    /* Route: /api/sleep-timer (issue #338). GET: the timer's state. POST {"minutes": 1..240}:
-       starts it for the running activity, or replaces its deadline; an optional "activity" makes
-       it 409 unless the Hub is in (or going to) that activity; {"minutes": 0} cancels it.
-       DELETE: cancels it. */
-    if (strcmp(clean_path, "/api/sleep-timer") == 0 &&
-        (strcmp(method, "GET") == 0 || strcmp(method, "POST") == 0 || strcmp(method, "DELETE") == 0)) {
-        int code = 200;
-        cJSON *resp = NULL;
-        if (strcmp(method, "POST") == 0) {
-            cJSON *req_j = body ? cJSON_Parse(body) : NULL;
-            const cJSON *jm = req_j ? cJSON_GetObjectItemCaseSensitive(req_j, "minutes") : NULL;
-            const cJSON *ja = req_j ? cJSON_GetObjectItemCaseSensitive(req_j, "activity") : NULL;
-            char want_act[32] = "";
-            if (cJSON_IsString(ja)) snprintf(want_act, sizeof(want_act), "%s", ja->valuestring);
-            int minutes = -1;
-            if (cJSON_IsNumber(jm) && jm->valuedouble >= 0 && jm->valuedouble <= 100000 &&
-                jm->valuedouble == (double)(int)jm->valuedouble) {
-                minutes = (int)jm->valuedouble;
-            } else if (cJSON_IsString(jm) && jm->valuestring[0]) {
-                char *end = NULL;
-                long v = strtol(jm->valuestring, &end, 10);
-                if (end && *end == '\0' && v >= 0 && v <= 100000) minutes = (int)v;
-            }
-            cJSON_Delete(req_j);
-            if (minutes == 0) {
-                sleep_timer_cancel();
-                resp = sleep_timer_status();
-            } else if (minutes < 0) {
-                code = 400;
-            } else {
-                code = sleep_timer_start_for(minutes, want_act, &resp);
-            }
-        } else if (strcmp(method, "DELETE") == 0) {
-            sleep_timer_cancel();
-            resp = sleep_timer_status();
-        } else {
-            resp = sleep_timer_status();
-        }
-        if (code == 200 && resp) {
-            send_cjson_resp(client_fd, 200, resp);
-        } else {
-            const cJSON *je = resp ? cJSON_GetObjectItemCaseSensitive(resp, "error") : NULL;
-            send_json_error(client_fd, code == 200 ? 500 : code,
-                            cJSON_IsString(je) ? je->valuestring : "minutes must be 1 to 240, or 0 to cancel");
-        }
         cJSON_Delete(resp);
         close(client_fd);
         return 1;
@@ -625,18 +567,8 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
                 }
             }
 
-            /* held until the new list is saved: another save cannot slip in between. Refused at
-             * once while a Home Assistant catalog is applied: its removals go with this save
-             * (API.md 12.1, 12.3) */
-            if (config_store_lock_for_write() != 0) {
-                cJSON_Delete(dev_ids_arr);
-                cJSON_Delete(enter_steps);
-                cJSON_Delete(leave_steps);
-                cJSON_Delete(params);
-                send_json_error(client_fd, 409, CATALOG_APPLYING_MSG);
-                close(client_fd);
-                return 1;
-            }
+            /* held until the new list is saved: another save cannot slip in between */
+            config_store_lock();
             cJSON *root = config_store_activities_copy(); /* NULL only when out of memory */
             if (root) {
                 cJSON *acts = cJSON_GetObjectItemCaseSensitive(root, "activities");
@@ -723,9 +655,10 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
                         cJSON_AddItemToArray(acts, matched);
                     }
 
-                    if ((save_failed = config_store_save_activities(root)) == 0) {
+                    if (config_store_save_activities(root) == 0) {
                         success = 1;
                     } else {
+                        save_failed = 1;
                         cJSON_Delete(root);
                     }
                 } else {
@@ -739,10 +672,7 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
                 cJSON_Delete(enter_steps);
                 cJSON_Delete(leave_steps);
             }
-            /* a Home Assistant device or command only the old steps named goes with them (12.3) */
-            if (success) ha_bridge_prune_after_save();
             config_store_unlock();
-            ha_bridge_drop_pages();
 
             cJSON_Delete(params);
         }
@@ -750,8 +680,8 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
         cJSON *resp = cJSON_CreateObject();
         cJSON_AddBoolToObject(resp, "ok", success);
         cJSON_AddStringToObject(resp, "message", success ? "Activity saved successfully" : "Failed to save activity");
-        if (save_failed) cJSON_AddStringToObject(resp, "error", config_store_save_error(save_failed, "activities"));
-        send_cjson_resp(client_fd, success ? 200 : (save_failed ? config_store_save_http_code(save_failed) : 400), resp);
+        if (save_failed) cJSON_AddStringToObject(resp, "error", "Could not save the activities (flash full?)");
+        send_cjson_resp(client_fd, success ? 200 : (save_failed ? 500 : 400), resp);
         cJSON_Delete(resp);
         close(client_fd);
         return 1;
@@ -766,21 +696,7 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
             if (!p_steps) p_steps = cJSON_GetObjectItemCaseSensitive(params, "sequence");
             cJSON *step_arr = NULL;
             if (p_steps && cJSON_IsArray(p_steps)) step_arr = p_steps;
-            else if (p_steps && cJSON_IsString(p_steps) && p_steps->valuestring) {
-                /* The web UIs send the sequence as a JSON text (JSON.stringify of the steps), the
-                 * older form is "type|device|command|delay|hold" lines */
-                const char *sv = p_steps->valuestring;
-                while (*sv == ' ' || *sv == '\t' || *sv == '\r' || *sv == '\n') sv++;
-                if (*sv == '[') {
-                    step_arr = cJSON_Parse(sv);
-                    if (step_arr && !cJSON_IsArray(step_arr)) {
-                        cJSON_Delete(step_arr);
-                        step_arr = NULL;
-                    }
-                } else {
-                    step_arr = build_activity_steps_cjson(sv);
-                }
-            }
+            else if (p_steps && cJSON_IsString(p_steps)) step_arr = build_activity_steps_cjson(p_steps->valuestring);
 
             /* The steps run on this request's thread, up to 3 s each: without a limit one request
              * held an HTTP worker for steps x 3 s. A sequence can hold no more steps than the
@@ -795,17 +711,8 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
                 return 1;
             }
             if (step_arr && cJSON_IsArray(step_arr)) {
-                /* a whole request takes at most TEST_LIVE_MAX_MS (as the MQTT sequencer): with
-                 * holds, 64 steps could keep a worker 64 x 13 s */
-                uint64_t t_end = hw_hold_now_ms() + TEST_LIVE_MAX_MS;
                 cJSON *st = NULL;
                 cJSON_ArrayForEach(st, step_arr) {
-                    uint64_t t_now = hw_hold_now_ms();
-                    if (t_now >= t_end) {
-                        printf("[!] Test Live: %d ms used up, the steps left are not sent\n", TEST_LIVE_MAX_MS);
-                        fflush(stdout);
-                        break;
-                    }
                     cJSON *jtype = cJSON_GetObjectItemCaseSensitive(st, "type");
                     const char *type = (jtype && cJSON_IsString(jtype)) ? jtype->valuestring : "";
 
@@ -832,19 +739,7 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
                     cJSON *jcmd = cJSON_GetObjectItemCaseSensitive(st, "command");
                     const char *cmd = (jcmd && cJSON_IsString(jcmd)) ? jcmd->valuestring : "";
 
-                    /* A Command step with a hold keeps its key down that long, with the timing
-                     * of the orchestrator (hw_hold.c) */
-                    cJSON *jhold = cJSON_GetObjectItemCaseSensitive(st, "hold");
-                    uint32_t hold_ms = 0; /* a number, or a string holding one, as config_sanitize.c takes it */
-                    if (cJSON_IsNumber(jhold)) hold_ms = hw_hold_clamp_ms((long)jhold->valuedouble);
-                    else if (cJSON_IsString(jhold) && jhold->valuestring) hold_ms = hw_hold_clamp_ms(atol(jhold->valuestring));
-
-                    t_now = hw_hold_now_ms();
-                    if (hold_ms > 0 && t_now + hold_ms > t_end) hold_ms = t_now < t_end ? (uint32_t)(t_end - t_now) : 1;
-                    if (dev_buf[0] && cmd[0] && hold_ms > 0 && strcasecmp(type, "BTCommand") != 0) {
-                        hw_hold_run(dev_buf, 0, cmd, hold_ms); /* id or name, as the tap below */
-                        executed++;
-                    } else if (dev_buf[0] && cmd[0]) {
+                    if (dev_buf[0] && cmd[0]) {
                         hw_device_command_send(dev_buf, cmd);
                         executed++;
                     }
@@ -866,7 +761,6 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
     if (strcmp(clean_path, "/api/activity-delete") == 0 && strcmp(method, "POST") == 0) {
         cJSON *params = parse_request_params(body);
         int success = 0;
-        int save_rc = 0; /* activities.json could not be written (config_store_save_activities) */
         if (params) {
             cJSON *p_id = cJSON_GetObjectItemCaseSensitive(params, "id");
             if (p_id) {
@@ -885,13 +779,7 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
                     close(client_fd);
                     return 1;
                 }
-                if (config_store_lock_for_write() != 0) {
-                    /* a Home Assistant catalog is being applied (API.md 12.1) */
-                    cJSON_Delete(params);
-                    send_json_error(client_fd, 409, CATALOG_APPLYING_MSG);
-                    close(client_fd);
-                    return 1;
-                }
+                config_store_lock();
                 cJSON *root = config_store_activities_copy();
                 if (root) {
                     cJSON *acts = cJSON_GetObjectItemCaseSensitive(root, "activities");
@@ -905,7 +793,7 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
                             else if (jid && cJSON_IsString(jid)) strncpy(item_id, jid->valuestring, sizeof(item_id) - 1);
                             if (strcmp(item_id, act_id_str) == 0) {
                                 cJSON_DeleteItemFromArray(acts, i);
-                                if ((save_rc = config_store_save_activities(root)) == 0) {
+                                if (config_store_save_activities(root) == 0) {
                                     root = NULL;
                                     success = 1;
                                 }
@@ -918,20 +806,12 @@ int http_api_activities_handle(int client_fd, const char *method, const char *cl
                 config_store_unlock();
                 /* its key bindings in the remote maps: no editor shows them any more */
                 if (success) remote_maps_drop_section("activities", act_id_str);
-                /* a Home Assistant device or command only this activity named goes with it (12.3);
-                 * while a catalog is applied, that catalog removes it */
-                if (success && config_store_lock_for_write() == 0) {
-                    ha_bridge_prune_after_save();
-                    config_store_unlock();
-                    ha_bridge_drop_pages();
-                }
             }
             cJSON_Delete(params);
         }
         cJSON *resp = cJSON_CreateObject();
         cJSON_AddBoolToObject(resp, "ok", success);
-        if (save_rc) cJSON_AddStringToObject(resp, "error", config_store_save_error(save_rc, "activities"));
-        send_cjson_resp(client_fd, save_rc ? config_store_save_http_code(save_rc) : 200, resp);
+        send_cjson_resp(client_fd, 200, resp);
         cJSON_Delete(resp);
         close(client_fd);
         return 1;

@@ -55,56 +55,6 @@ import { HarmonyAppRemotesB25 } from './app_remotes_b25.js';
 
 const RF_SLOT_COUNT = 6; /* the Hub's remote slots (REMOTE_SLOT_MAX) */
 
-// Auto-mapping: each key takes the first of its device command names the device has (in this
-// order), compared without case, spaces or punctuation. PowerOffActivity is not here: hub_rf ends
-// the activity on that key itself and never reads its mapping.
-const STANDARD_KEY_ALIASES = {
-  DirectionUp: ['up', 'directionup'],
-  DirectionDown: ['down', 'directiondown'],
-  DirectionLeft: ['left', 'directionleft'],
-  DirectionRight: ['right', 'directionright'],
-  Select: ['ok', 'select', 'enter'],
-  Back: ['back', 'return', 'exit'],
-  Exit: ['exit', 'cancel'],
-  VolumeUp: ['volumeup', 'volup', 'vol up'],
-  VolumeDown: ['volumedown', 'voldown', 'vol down'],
-  VolumeMute: ['mute', 'volumemute'],
-  ChannelUp: ['channelup', 'chup', 'pageup'],
-  ChannelDown: ['channeldown', 'chdown', 'pagedown'],
-  Rewind: ['rewind', 'rev'],
-  Play: ['play', 'playpause'],
-  FastForward: ['fastforward', 'forward', 'ffwd'],
-  Pause: ['pause', 'playpause'],
-  Stop: ['stop'],
-  Record: ['record', 'rec'],
-  Menu: ['menu', 'topmenu', 'homemenu'],
-  Info: ['info', 'display', 'guide'],
-  Guide: ['guide', 'epg']
-};
-// The number keys: "5", "Number5", "Num5", "Digit5"..., then Enter and the dash. The stock
-// remote's number pad takes "-", ".", "*" or NumberPlus for the dash key and Enter, NumberEnter,
-// "#" or ENT for Enter: the names a migrated stock config has (the same list as the new UI's
-// remote-buttons.js)
-const NUMBER_KEY_ALIASES = {
-  ...Object.fromEntries([...Array(10).keys()].map(n => [`Number${n}`, [String(n), `number${n}`, `num${n}`, `digit${n}`]])),
-  NumberEnter: ['numberenter', 'enter', 'ent', '#', 'ok'],
-  NumberPlus: ['-', '.', '*', 'numberplus', 'dash', 'minus', 'hyphen', 'plusminus']
-};
-// Command names compared without case, spaces or punctuation; a name made of punctuation only
-// ("-", "#") is kept as it is, trimmed
-const normKeyName = s => {
-  const text = String(s || '').trim().toLowerCase();
-  return text.replace(/[^a-z0-9]/g, '') || text;
-};
-
-// Whether the remote in a slot (an entry of GET /api/rf/status slots) has the gesture screen: 'yes'
-// when it reported it, 'no' for a remote whose software has none (an older one), 'unknown' for a
-// slot with no remote yet, whose keys can be bound before it is paired
-export const slotGestureScreen = slot => (slot?.active ? (slot.gestures === true ? 'yes' : 'no') : 'unknown');
-
-// The "device" a screen button names when it starts the Hub's sleep timer instead of a command
-const SLEEP_TIMER_TARGET = '__sleep_timer';
-
 export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
   async loadRemoteView() {
     // Check RF enabled status from backend
@@ -199,8 +149,6 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
     const compShell = document.getElementById('companionRemoteShell');
     if (remoteShell) remoteShell.style.display = isScreenless ? 'none' : 'flex';
     if (compShell) compShell.style.display = isScreenless ? 'flex' : 'none';
-    this.remoteIsScreenless = isScreenless;
-    this.remoteGestures = slotGestureScreen(curSlotInfo);
     const viewBar = document.getElementById('remoteScreenViewBar');
     if (viewBar && isScreenless) viewBar.style.display = 'none';
 
@@ -233,20 +181,21 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
       if (dW) dW.style.display = 'none';
     }
 
-    // Always show Copy From Slot button so users can copy from any comparable or non-comparable slot
+    // Copy mappings button when another paired remote is of the same type (the first such slot)
     const copyBtn = document.getElementById('rfCopySlotMappingBtn');
     if (copyBtn) {
-      this.rfCopySlotsMeta = Array.from({ length: RF_SLOT_COUNT }, (_, idx) => {
-        const sNum = idx + 1;
-        const inf = slotInfo(sNum);
-        const m = inf?.model || 'unknown';
-        const sLess = m === 'smart_control' || m === 'companion' || inf?.has_screen === false;
-        return { slot: sNum, active: slotActive(sNum), name: inf?.name || tf('slot_n', { slot: sNum }), hasScreen: !sLess };
-      });
-      const defaultSrc = activeSlots.find(n => n !== curSlot) || (curSlot === 1 ? 2 : 1);
-      this.rfCopySourceSlot = defaultSrc;
-      copyBtn.style.display = 'inline-block';
-      copyBtn.textContent = `📋 ${t('copy_mappings_btn', 'Copy Mappings')}`;
+      const screenless = m => m === 'smart_control' || m === 'companion';
+      const sameTypeSlot = activeSlots.find(n => n !== curSlot && (
+        slotInfo(n)?.model === curModel || (screenless(slotInfo(n)?.model) && screenless(curModel))
+      ));
+      if (sameTypeSlot) {
+        const otherSlot = sameTypeSlot;
+        this.rfCopySourceSlot = otherSlot;
+        copyBtn.style.display = 'inline-block';
+        copyBtn.textContent = `📋 ${tf('copy_mappings_from_slot', { slot: otherSlot })}`;
+      } else {
+        copyBtn.style.display = 'none';
+      }
     }
 
 
@@ -271,15 +220,6 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
     const devs = this.inventory.devices || [];
     if (tgtDev) tgtDev.innerHTML = devs.map(d => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name || d.id)}</option>`).join('');
     if (presetDev) presetDev.innerHTML = devs.map(d => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name || d.id)}</option>`).join('');
-    // The number keys' device: the first one with commands for all ten digits, when there is one
-    const numpadDev = document.getElementById('remoteNumpadPresetDevice');
-    if (numpadDev) {
-      const keep = numpadDev.value;
-      numpadDev.innerHTML = devs.map(d => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name || d.id)}</option>`).join('');
-      const hasDigits = d => [...Array(10).keys()].every(n => (d.commands || []).some(c => NUMBER_KEY_ALIASES[`Number${n}`].includes(String(c.name || '').toLowerCase().replace(/[^a-z0-9]/g, ''))));
-      const pick = devs.some(d => String(d.id) === keep) ? keep : devs.find(hasDigits)?.id;
-      if (pick !== undefined) numpadDev.value = String(pick);
-    }
     if (tgtAct) tgtAct.innerHTML = filteredActs.map(a => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.name || a.label)}</option>`).join('');
     const devSelect = document.getElementById('remoteDeviceSelect');
     if (devSelect) {
@@ -319,115 +259,25 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
     await this.loadRemoteView();
   }
 
-  copySlotMappings() {
+  async copySlotMappings() {
     const curSlot = this.selectedRemoteSlot || 1;
-    const modal = document.getElementById('rfCopySlotModal');
-    const srcSel = document.getElementById('rfCopySourceSelect');
-    const mapChk = document.getElementById('rfCopyMappingsChk');
-    if (!modal || !srcSel) return;
+    /* the slot the copy button names: the first other paired remote of the same type */
+    const others = (this.rfActiveSlots || []).filter(n => n !== curSlot);
+    if (!others.length) return;
+    const otherSlot = others.includes(this.rfCopySourceSlot) ? this.rfCopySourceSlot : others[0];
+    const confirmed = await showConfirm(
+      tf('copy_mappings_confirm', { other: otherSlot, cur: curSlot }),
+      { title: t('copy_button_mappings'), okText: t('copy_mappings') }
+    );
+    if (!confirmed) return;
 
-    const slotsMeta = this.rfCopySlotsMeta || Array.from({ length: RF_SLOT_COUNT }, (_, i) => ({
-      slot: i + 1, active: false, name: tf('slot_n', { slot: i + 1 }), hasScreen: true
-    }));
-    const candidates = slotsMeta.filter(m => m.slot !== curSlot);
-    srcSel.innerHTML = candidates.map(m => {
-      const status = m.active ? '' : ` (${t('badge_empty')})`;
-      return `<option value="${m.slot}">${escapeHtml(m.name)}${escapeHtml(status)}</option>`;
-    }).join('');
-    const def = candidates.find(m => m.active)?.slot || candidates[0]?.slot || (curSlot === 1 ? 2 : 1);
-    srcSel.value = String(def);
-    if (mapChk) mapChk.checked = true;
-    this.updateCopySlotNote();
-    modal.style.display = 'flex';
-  }
-
-  updateCopySlotNote() {
-    const srcSel = document.getElementById('rfCopySourceSelect');
-    const noteEl = document.getElementById('rfCopyNonComparableNote');
-    const srcSlot = parseInt(srcSel?.value || '1', 10);
-    const srcMeta = (this.rfCopySlotsMeta || []).find(m => m.slot === srcSlot);
-    // Settings come only from a screen remote that is paired: an empty slot or a Companion has none
-    const srcSettings = !this.remoteIsScreenless && (!srcMeta || (srcMeta.active && srcMeta.hasScreen));
-    const setWrap = document.getElementById('rfCopySettingsWrap');
-    const setChk = document.getElementById('rfCopySettingsChk');
-    if (setWrap) setWrap.style.display = srcSettings ? 'flex' : 'none';
-    if (setChk) setChk.checked = srcSettings;
-    if (!noteEl) return;
-    const showNote = Boolean(this.remoteIsScreenless && (!srcMeta || srcMeta.hasScreen));
-    noteEl.style.display = showNote ? 'block' : 'none';
-  }
-
-  closeCopySlotModal() {
-    const modal = document.getElementById('rfCopySlotModal');
-    if (modal) modal.style.display = 'none';
-  }
-
-  async confirmCopySlotModal() {
-    const curSlot = this.selectedRemoteSlot || 1;
-    const fromSlot = parseInt(document.getElementById('rfCopySourceSelect')?.value || '1', 10);
-    const copyMappings = Boolean(document.getElementById('rfCopyMappingsChk')?.checked);
-    const copySettings = document.getElementById('rfCopySettingsWrap')?.style.display !== 'none' &&
-      Boolean(document.getElementById('rfCopySettingsChk')?.checked);
-    if (!copyMappings && !copySettings) {
-      showToast(t('select_copy_option_err', 'Select at least one option to copy.'), 'warning');
-      return;
-    }
     try {
-      const res = await this.client.copyRFMapping(fromSlot, curSlot, {
-        copyMappings,
-        copySettings,
-        targetHasScreen: !this.remoteIsScreenless
-      });
-      this.closeCopySlotModal();
-      // The Hub copies no settings from a slot it has none stored for (copiedSettings: false)
-      if (copySettings && res && res.copiedSettings === false) {
-        showToast(tf('copy_settings_none', { other: fromSlot, cur: curSlot }), 'warning');
-      } else {
-        showToast(tf('mappings_copied_slots', { other: fromSlot, cur: curSlot }), 'success');
-      }
+      await this.client.copyRFMapping(otherSlot, curSlot);
+      showToast(tf('mappings_copied_slots', { other: otherSlot, cur: curSlot }), 'success');
       await this.loadRemoteView();
     } catch (err) {
       showToast(t('push_failed') + (err.message || err), 'danger');
     }
-  }
-
-  // Mirrors rf_keymap.c fallback_activity_obj(): "-1", then "default", then sole non-empty activity.
-  fallbackActivityEntry() {
-    const acts = this.remoteMapData?.activities;
-    const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-    if (!isObj(acts)) return null;
-    if ('-1' in acts) return isObj(acts['-1']) ? acts['-1'] : null;
-    if ('default' in acts) return isObj(acts.default) ? acts.default : null;
-    const entries = Object.values(acts).filter((v) => isObj(v) && Object.keys(v).length > 0);
-    return entries.length === 1 ? entries[0] : null;
-  }
-
-  hasDefaultFallbackBinding(actId, btnId) {
-    const defObj = this.fallbackActivityEntry();
-    if (!defObj || defObj === this.remoteMapData?.activities?.[actId]) return false;
-    const b = defObj[btnId];
-    return Boolean(b && typeof b === 'object' && !Array.isArray(b) && Object.keys(b).length > 0 && b.type !== 'none' && b.action !== 'none');
-  }
-
-  resolveActivityBinding(actId, btnId) {
-    const acts = this.remoteMapData?.activities;
-    const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-    if (!isObj(acts)) return { source: 'none', mapping: null };
-    if (String(actId) !== '-1') {
-      const ownEntry = acts[actId];
-      if (isObj(ownEntry) && Object.prototype.hasOwnProperty.call(ownEntry, btnId)) {
-        const own = ownEntry[btnId];
-        if (!isObj(own)) return { source: 'none', mapping: null };
-        return { source: 'here', mapping: own };
-      }
-    }
-    const defObj = this.fallbackActivityEntry();
-    const def = defObj?.[btnId];
-    if (isObj(def)) {
-      const src = (String(actId) === '-1' && isObj(acts['-1'])) ? 'here' : 'default';
-      return { source: src, mapping: def };
-    }
-    return { source: 'none', mapping: null };
   }
 
   selectRemoteButton(btnId, openModal = false) {
@@ -457,19 +307,15 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
     if (modalActLbl) modalActLbl.textContent = actName;
 
     let mapping = null;
-    let bindingSource = 'none';
     if (this.remoteContextMode === 'device') {
       const devSel = document.getElementById('remoteDeviceSelect');
       const devId = this.remoteSelectedDeviceId || devSel?.value || (this.inventory.devices?.[0]?.id);
       const devName = devSel ? devSel.options[devSel.selectedIndex]?.text || devId : devId;
       if (modalActLbl) modalActLbl.textContent = tf('device_with_name', { name: devName });
       mapping = this.remoteMapData?.devices?.[devId]?.[btnId];
-      bindingSource = mapping ? 'here' : 'none';
     } else {
       if (modalActLbl) modalActLbl.textContent = actName;
-      const resolved = this.resolveActivityBinding(actId, btnId);
-      mapping = resolved.mapping;
-      bindingSource = resolved.source;
+      mapping = this.remoteMapData?.activities?.[actId]?.[btnId];
     }
 
     const typeSel = document.getElementById('remoteActionType');
@@ -490,7 +336,6 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
         if (!mapping) typeSel.value = 'none';
         else if (mapping.type === 'activity_start' || mapping.action === 'activity_start') typeSel.value = 'activity_start';
         else if (mapping.type === 'activity_stop' || mapping.action === 'activity_stop' || mapping.action === 'poweroff') typeSel.value = 'activity_stop';
-        else if (mapping.action === 'sleep_timer') typeSel.value = 'sleep_timer';
         else if (mapping.type) typeSel.value = mapping.type;
         else if (mapping.action === 'device_cmd' || mapping.command) typeSel.value = 'command';
         else typeSel.value = 'none';
@@ -515,8 +360,6 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
       const actTgt = document.getElementById('remoteTargetActivity');
       if (actTgt) actTgt.value = mapping.activityId || mapping.targetActivity;
     }
-    this.fillSleepMinutesSelect(document.getElementById('remoteSleepMinutes'),
-      mapping && mapping.action === 'sleep_timer' ? mapping.minutes : undefined);
     if (mapping && mapping.sequence) {
       const seqSel = document.getElementById('remoteTargetSequence');
       if (seqSel) seqSel.value = mapping.sequence;
@@ -525,12 +368,7 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
       const scrField = document.getElementById('remoteTargetScript');
       if (scrField) scrField.value = mapping.script;
     }
-    this.updateRemoteCommandDropdown(mapping?.command, mapping?.commandId || '');
-
-    const confirmWrap = document.getElementById('remoteBtnConfirmWrap');
-    const confirmChk = document.getElementById('remoteBtnConfirmChk');
-    if (confirmWrap) confirmWrap.style.display = this.remoteIsScreenless ? 'none' : 'block';
-    if (confirmChk) confirmChk.checked = Boolean(mapping?.confirm);
+    this.updateRemoteCommandDropdown(mapping?.command);
 
     const stat = document.getElementById('remoteSelectedBtnStatus');
     if (stat) {
@@ -538,14 +376,9 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
         stat.className = 'badge warning';
         stat.textContent = t('badge_reserved_physical_nav');
       } else {
-        const isMapped = Boolean(mapping && mapping.type !== 'none' && mapping.action !== 'none');
-        if (isMapped && bindingSource === 'default') {
-          stat.className = 'badge subtle';
-          stat.textContent = t('hub_default');
-        } else {
-          stat.className = `badge ${isMapped ? 'ok' : 'subtle'}`;
-          stat.textContent = isMapped ? t('badge_mapped') : t('unmapped');
-        }
+        const isMapped = Boolean(mapping);
+        stat.className = `badge ${isMapped ? 'ok' : 'subtle'}`;
+        stat.textContent = isMapped ? t('badge_mapped') : t('unmapped');
       }
     }
 
@@ -555,24 +388,13 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
     }
   }
 
-  updateRemoteCommandDropdown(curVal, curCmdId = '') {
+  updateRemoteCommandDropdown(curVal) {
     const devId = document.getElementById('remoteTargetDevice')?.value;
     const cmdSel = document.getElementById('remoteTargetCommand');
     if (!cmdSel) return;
     const dev = (this.inventory.devices || []).find(d => String(d.id) === String(devId));
     const cmds = (dev?.commands || []).slice().sort((a, b) => (a.name || '').localeCompare(b.name || '', undefined, { sensitivity: 'base' }));
-    const counts = {};
-    cmds.forEach(c => { const k = String(c.name || '').toLowerCase(); counts[k] = (counts[k] || 0) + 1; });
-    const hasIdMatch = Boolean(curCmdId && cmds.some(c => c.id === curCmdId));
-    let matched = false;
-    cmdSel.innerHTML = cmds.map(c => {
-      const dup = counts[String(c.name || '').toLowerCase()] > 1;
-      const badge = c.transport === 'plugin' && c.plugin ? c.plugin : (c.transport ? c.transport.toUpperCase() : '');
-      const label = (dup && badge) ? `${c.name} [${badge}]` : c.name;
-      const sel = !matched && (hasIdMatch ? c.id === curCmdId : c.name === curVal);
-      if (sel) matched = true;
-      return `<option value="${escapeHtml(c.name)}" data-cmd-id="${escapeHtml(c.id || '')}" data-tr="${escapeHtml(c.transport || '')}" data-plug="${escapeHtml(c.plugin || '')}" ${sel ? 'selected' : ''}>${escapeHtml(label)}</option>`;
-    }).join('');
+    cmdSel.innerHTML = cmds.map(c => `<option value="${escapeHtml(c.name)}" ${c.name === curVal ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
   }
 
   toggleRemoteActionFields() {
@@ -586,45 +408,6 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
     if (wAct) wAct.style.display = t === 'activity_start' ? 'block' : 'none';
     if (wSeq) wSeq.style.display = t === 'sequence' ? 'block' : 'none';
     if (wScr) wScr.style.display = t === 'script' ? 'block' : 'none';
-    const wSleep = document.getElementById('remoteSleepFields');
-    if (wSleep) wSleep.style.display = t === 'sleep_timer' ? 'block' : 'none';
-  }
-
-  // What a "sleep_timer" binding does (issue #338): 'menu' (no minutes) opens the remote's Sleep
-  // Timer screen, the default; minutes start the timer directly, 0 cancels it
-  sleepTimerOptions() {
-    return ['menu', 15, 30, 45, 60, 90, 120, 180, 240, 0];
-  }
-
-  sleepTimerValue(minutes) {
-    return minutes === undefined || minutes === null || minutes === '' ? 'menu' : Number(minutes);
-  }
-
-  sleepTimerOptionLabel(min) {
-    if (min === 'menu') return t('sleep_timer_menu_opt');
-    if (min === 0) return t('sleep_timer_cancel_opt');
-    return min % 60 === 0 && min >= 60 ? tf('sleep_timer_hours_opt', { n: min / 60 }) : tf('sleep_timer_minutes_opt', { n: min });
-  }
-
-  sleepTimerOptionsHtml(minutes) {
-    const sel = this.sleepTimerValue(minutes);
-    return this.sleepTimerOptions()
-      .map(m => `<option value="${m}" ${m === sel ? 'selected' : ''}>${escapeHtml(this.sleepTimerOptionLabel(m))}</option>`)
-      .join('');
-  }
-
-  fillSleepMinutesSelect(selEl, minutes) {
-    if (!selEl) return;
-    const want = this.sleepTimerOptions().includes(this.sleepTimerValue(minutes)) ? this.sleepTimerValue(minutes) : 'menu';
-    selEl.innerHTML = this.sleepTimerOptionsHtml(want === 'menu' ? undefined : want);
-    selEl.value = String(want);
-  }
-
-  // A binding from the editor's choice: no "minutes" for the menu
-  sleepTimerBinding(value) {
-    const b = { type: 'sleep_timer', action: 'sleep_timer' };
-    if (value !== 'menu' && value !== undefined && value !== '') b.minutes = parseInt(value, 10) || 0;
-    return b;
   }
 
   applyRemoteMapping() {
@@ -632,19 +415,11 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
     let mapObj = null;
 
     if (type === 'command') {
-      const cmdSel = document.getElementById('remoteTargetCommand');
-      const selOpt = cmdSel?.selectedOptions?.[0] || cmdSel?.options?.[cmdSel?.selectedIndex];
-      const cmdId = selOpt?.dataset?.cmdId || '';
-      const tr = selOpt?.dataset?.tr || '';
-      const plug = selOpt?.dataset?.plug || '';
       mapObj = {
         type: 'command',
         action: 'device_cmd',
         deviceId: document.getElementById('remoteTargetDevice')?.value,
-        command: cmdSel?.value,
-        ...(cmdId ? { commandId: cmdId } : {}),
-        ...(tr ? { transport: tr } : {}),
-        ...(plug ? { plugin: plug } : {})
+        command: document.getElementById('remoteTargetCommand')?.value
       };
     } else if (type === 'activity_start') {
       mapObj = {
@@ -662,8 +437,6 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
         type: 'help',
         action: 'help'
       };
-    } else if (type === 'sleep_timer') {
-      mapObj = this.sleepTimerBinding(document.getElementById('remoteSleepMinutes')?.value || 'menu');
     } else if (type === 'sequence') {
       mapObj = {
         type: 'sequence',
@@ -676,10 +449,6 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
         action: 'script',
         script: document.getElementById('remoteTargetScript')?.value
       };
-    }
-
-    if (mapObj && !this.remoteIsScreenless && document.getElementById('remoteBtnConfirmChk')?.checked) {
-      mapObj.confirm = true;
     }
 
     if (this.remoteContextMode === 'device') {
@@ -695,87 +464,18 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
       }
     } else {
       const actId = this.remoteSelectedActivityId || document.getElementById('remoteActivitySelect')?.value || '-1';
-      if (!this._persistedFallbackKeys) this.syncPersistedFallbackKeys();
       if (!this.remoteMapData.activities) this.remoteMapData.activities = {};
+      if (!this.remoteMapData.activities[actId]) this.remoteMapData.activities[actId] = {};
 
       if (type === 'none' || !mapObj) {
-        this.clearActivityKey(actId, this.remoteSelectedBtn);
+        delete this.remoteMapData.activities[actId][this.remoteSelectedBtn];
       } else {
-        if (!this.remoteMapData.activities[actId]) this.remoteMapData.activities[actId] = {};
         this.remoteMapData.activities[actId][this.remoteSelectedBtn] = mapObj;
       }
     }
     this.updateRemoteButtonStates();
     const modal = document.getElementById('remoteBtnModal');
     if (modal) modal.style.display = 'none';
-  }
-
-  syncPersistedFallbackKeys() {
-    const acts = this.remoteMapData?.activities;
-    this._persistedFallbackKeys = new Set(
-      ['-1', 'default'].filter((k) => acts && Object.prototype.hasOwnProperty.call(acts, k))
-    );
-  }
-
-  isPersistedFallbackKey(actId) {
-    if (!this._persistedFallbackKeys) this.syncPersistedFallbackKeys();
-    return this._persistedFallbackKeys.has(actId);
-  }
-
-  promoteFallbackToOff() {
-    const acts = this.remoteMapData?.activities;
-    if (!acts || Object.prototype.hasOwnProperty.call(acts, '-1')) return;
-    const defObj = this.fallbackActivityEntry();
-    if (!defObj || typeof defObj !== 'object' || Array.isArray(defObj)) return;
-    const offEntry = {};
-    for (const [k, v] of Object.entries(defObj)) {
-      if (k !== 'screen_buttons') {
-        offEntry[k] = typeof structuredClone === 'function' ? structuredClone(v) : JSON.parse(JSON.stringify(v));
-      }
-    }
-    acts['-1'] = offEntry;
-    if (!this._persistedFallbackKeys) this.syncPersistedFallbackKeys();
-    this._persistedFallbackKeys.add('-1');
-    if (defObj === acts.default) {
-      delete acts.default;
-      this._persistedFallbackKeys.delete('default');
-    }
-  }
-
-  clearActivityKey(actId, btnId) {
-    const acts = this.remoteMapData?.activities;
-    if (!acts) return;
-    if (!this._persistedFallbackKeys) this.syncPersistedFallbackKeys();
-    const wasInherited = this.hasDefaultFallbackBinding(actId, btnId);
-    const hadEntry = Object.prototype.hasOwnProperty.call(acts, actId);
-    if (hadEntry && acts[actId] && typeof acts[actId] === 'object') {
-      const hadKey = Object.prototype.hasOwnProperty.call(acts[actId], btnId);
-      delete acts[actId][btnId];
-      if (!Object.keys(acts[actId]).length) {
-        const keepEmptyFallback = (actId === '-1' || actId === 'default') && this.isPersistedFallbackKey(actId);
-        if (!keepEmptyFallback) {
-          const isObj = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-          const hasExplicitFallback = Object.prototype.hasOwnProperty.call(acts, '-1')
-            || Object.prototype.hasOwnProperty.call(acts, 'default');
-          const otherNonEmpty = Object.entries(acts).filter(([k, v]) => k !== actId && isObj(v) && Object.keys(v).length > 0);
-          if (hadKey && !hasExplicitFallback && otherNonEmpty.length === 1 && !wasInherited && actId !== '-1' && actId !== 'default') {
-            acts[actId][btnId] = { type: 'none', action: 'none' };
-            return;
-          }
-          delete acts[actId];
-        }
-      }
-    }
-    if (wasInherited) {
-      this.promoteFallbackToOff();
-      if (String(actId) === '-1') {
-        if (!acts['-1']) acts['-1'] = {};
-        delete acts['-1'][btnId];
-      } else {
-        if (!acts[actId]) acts[actId] = {};
-        acts[actId][btnId] = { type: 'none', action: 'none' };
-      }
-    }
   }
 
   clearRemoteMapping() {
@@ -786,7 +486,9 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
       }
     } else {
       const actId = this.remoteSelectedActivityId || document.getElementById('remoteActivitySelect')?.value || '-1';
-      this.clearActivityKey(actId, this.remoteSelectedBtn);
+      if (this.remoteMapData.activities?.[actId]) {
+        delete this.remoteMapData.activities[actId][this.remoteSelectedBtn];
+      }
     }
     this.selectRemoteButton(this.remoteSelectedBtn, false);
     this.updateRemoteButtonStates();
@@ -796,70 +498,20 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
 
   updateRemoteButtonStates() {
     let actMap = {};
-    let actId = '-1';
-    let numpadShown = false;
     if (this.remoteContextMode === 'device') {
       const devId = this.remoteSelectedDeviceId || document.getElementById('remoteDeviceSelect')?.value;
       actMap = this.remoteMapData?.devices?.[devId] || {};
     } else {
-      actId = this.remoteSelectedActivityId || document.getElementById('remoteActivitySelect')?.value || '-1';
+      const actId = this.remoteSelectedActivityId || document.getElementById('remoteActivitySelect')?.value || '-1';
       actMap = this.remoteMapData?.activities?.[actId] || {};
-      // The touch remotes show the number pad while an activity runs: a page of that activity
-      numpadShown = !this.remoteIsScreenless && String(actId) !== '-1';
     }
-    const numpad = document.getElementById('remoteNumpadPanel');
-    if (numpad) numpad.style.display = numpadShown ? '' : 'none';
-    const globalNumpadEnabled = !(this.remoteConfig?.numpadEnabled === false || this.remoteConfig?.numpad_enabled === 0);
-    const actNumpadDisabled = Boolean(actMap.numpadDisabled);
-    const npChk = document.getElementById('remoteActNumpadEnabled');
-    if (npChk) {
-      npChk.checked = globalNumpadEnabled && !actNumpadDisabled;
-      npChk.disabled = !globalNumpadEnabled;
-    }
-    const npDisHint = document.getElementById('remoteNumpadDisabledHint');
-    if (npDisHint) npDisHint.style.display = (numpadShown && (!globalNumpadEnabled || actNumpadDisabled)) ? 'block' : 'none';
-    const npGrid = numpad?.querySelector('.remote-numpad-grid');
-    if (npGrid) npGrid.style.opacity = (!globalNumpadEnabled || actNumpadDisabled) ? '0.4' : '1';
-    const npDevSel = document.getElementById('remoteActNumpadDevice');
-    if (npDevSel) {
-      const devs = this.inventory.devices || [];
-      npDevSel.innerHTML = `<option value="">${escapeHtml(t('numpad_device_auto_opt', '-- Per-key mapping --'))}</option>` +
-        devs.map(d => `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name || d.id)}</option>`).join('');
-      npDevSel.value = actMap.numpadDevice ? String(actMap.numpadDevice) : '';
-    }
-    const favSec = document.getElementById('remoteSectionFavorites');
-    if (favSec) favSec.style.display = numpadShown ? 'block' : 'none';
-    if (numpadShown) this.renderRemoteFavorites();
-    // The gesture keys: per activity too, as the gesture screen is pulled up from an activity's
-    // screen; hidden in Off / Idle, where bindings would act unseen in every activity. A remote whose
-    // software has no gesture screen gets a note instead of the keys.
-    const gestures = document.getElementById('remoteGesturePanel');
-    if (gestures) gestures.style.display = numpadShown ? '' : 'none';
-    const gestureGrid = document.getElementById('remoteGestureGrid');
-    if (gestureGrid) gestureGrid.style.display = this.remoteGestures === 'no' ? 'none' : '';
-    const gestureNote = document.getElementById('remoteGestureUpdateHint');
-    if (gestureNote) gestureNote.style.display = this.remoteGestures === 'no' ? '' : 'none';
-    // The number keys are mapped per activity: on the touch remotes the pad is a page of the activity
-    const numpadPreset = document.getElementById('remoteNumpadPresetRow');
-    if (numpadPreset) numpadPreset.style.display = this.remoteNumberKeysEditable() ? '' : 'none';
     const isPhysNav = Boolean(this.remoteConfig?.physicalNavEnabled || this.remoteConfig?.physical_nav === 1 || this.remoteConfig?.physical_nav === true);
     const physNavKeys = new Set(['Ha1', 'Ha2', 'Ha3', 'Ha4', 'RockerUp', 'RockerDown']);
-
-    const isKeyMapped = (id) => {
-      if (this.remoteContextMode === 'device') {
-        const b = actMap[id];
-        return { mapped: Boolean(b && b.type !== 'none' && b.action !== 'none'), source: b ? 'here' : 'none' };
-      }
-      const resolved = this.resolveActivityBinding(actId, id);
-      const mapped = Boolean(resolved.mapping && resolved.mapping.type !== 'none' && resolved.mapping.action !== 'none');
-      return { mapped, source: resolved.source };
-    };
 
     document.querySelectorAll('.remote-hotspot').forEach(b => {
       const id = b.getAttribute('data-btn');
       const isReserved = isPhysNav && physNavKeys.has(id);
-      b.classList.toggle('mapped', isKeyMapped(id).mapped);
-      b.classList.toggle('has-confirm', Boolean(!this.remoteIsScreenless && actMap[id]?.confirm));
+      b.classList.toggle('mapped', Boolean(actMap[id]));
       b.classList.toggle('disabled', isReserved);
       b.classList.toggle('nav-reserved', isReserved);
       if (isReserved) {
@@ -873,14 +525,9 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
         stat.className = 'badge warning';
         stat.textContent = t('badge_reserved_physical_nav');
       } else {
-        const { mapped, source } = isKeyMapped(this.remoteSelectedBtn);
-        if (mapped && source === 'default') {
-          stat.className = 'badge subtle';
-          stat.textContent = t('hub_default');
-        } else {
-          stat.className = `badge ${mapped ? 'ok' : 'subtle'}`;
-          stat.textContent = mapped ? t('badge_mapped') : t('unmapped');
-        }
+        const isMapped = Boolean(actMap[this.remoteSelectedBtn]);
+        stat.className = `badge ${isMapped ? 'ok' : 'subtle'}`;
+        stat.textContent = isMapped ? t('badge_mapped') : t('unmapped');
       }
     }
   }
@@ -899,14 +546,12 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
       if (!m.activities) m.activities = {};
       if (!m.devices) m.devices = {};
       this.remoteMapData = m;
-      this.pruneDefaultDeviceScreenButtons();
     } catch (e) {
       console.warn(`Failed to load slot ${slot} mappings:`, e);
       this.remoteMapLoadError = e?.message || String(e);
       this.remoteMapData = { activities: {}, devices: {} };
       showToast(tf('keymap_load_failed_slot', { slot: slot, error: this.remoteMapLoadError }), 'danger');
     }
-    this.syncPersistedFallbackKeys();
     const btn = document.getElementById('remoteSaveAllBtn');
     if (btn) btn.disabled = Boolean(this.remoteMapLoadError);
   }
@@ -920,37 +565,13 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
     }
     try {
       if (btn) btn.textContent = t('saving_ellipsis');
-      const savedFallbackKeys = new Set(
-        ['-1', 'default'].filter((k) => this.remoteMapData?.activities && Object.prototype.hasOwnProperty.call(this.remoteMapData.activities, k))
-      );
-      // another slot may load (or Clear all run) while the save is in flight: the set belongs
-      // to the map that was sent, so it is kept only while that map is still the editor's
-      const sentMap = this.remoteMapData;
-      await this.client.saveRFMapping(sentMap, slot);
-      if (this.remoteMapData === sentMap) this._persistedFallbackKeys = savedFallbackKeys;
+      await this.client.saveRFMapping(this.remoteMapData, slot);
       showToast(t('rf_config_saved'), 'success');
     } catch (err) {
       showToast(t('save_failed') + (err.message || err), 'danger');
     } finally {
       if (btn) btn.textContent = t('save_all_to_hub_btn');
     }
-  }
-
-  async clearAllRemoteMappings() {
-    const slot = this.selectedRemoteSlot || 1;
-    const ok = await showConfirm(
-      tf('clear_slot_mappings_confirm', { slot }, `Clear all button mappings of Remote Slot ${slot}? The Hub keeps its map until you save.`),
-      { title: t('clear_remote_mappings', 'Clear Remote Mappings'), okText: t('clear', 'Clear') }
-    );
-    if (!ok) return;
-
-    // Only the editor's copy: Save All writes it, reloading the slot brings the Hub's map back
-    this.remoteMapData = { activities: {}, devices: {} };
-    this.syncPersistedFallbackKeys();
-    this.updateRemoteButtonStates();
-    this.selectRemoteButton(this.remoteSelectedBtn || 'Select', false);
-    this.renderRemoteScreenButtons();
-    showToast(t('remote_map_cleared', 'Mappings cleared in the editor. Save to write the change to the Hub.'), 'info');
   }
 
   async pushRemoteConfiguration() {
@@ -970,7 +591,6 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
     }
   }
 
-  // Navigation, volume and transport keys from the device picked under Presets & Auto-Mapping
   autoMapRemotePreset() {
     const presetSel = document.getElementById('remotePresetDevice');
     // In device scope the keys go to the edited device's map, and hub_rf sends them to that
@@ -978,32 +598,38 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
     const scopeDevId = this.remoteContextMode === 'device'
       ? (this.remoteSelectedDeviceId || document.getElementById('remoteDeviceSelect')?.value) : '';
     if (scopeDevId && presetSel) presetSel.value = String(scopeDevId);
-    this.applyRemoteAutoMap(scopeDevId ? String(scopeDevId) : presetSel?.value, STANDARD_KEY_ALIASES);
-  }
-
-  // The number keys (the Companion's, the touch remotes' number pad) from the device picked for
-  // them: the activity's map only, as the number pad is a page of the running activity
-  autoMapRemoteNumbers() {
-    if (!this.remoteNumberKeysEditable()) return;
-    this.applyRemoteAutoMap(document.getElementById('remoteNumpadPresetDevice')?.value, NUMBER_KEY_ALIASES);
-  }
-
-  // Where the number keys can be bound: an activity's map, and on a touch remote only a running
-  // activity's (its pad is hidden in Off / Idle, where bindings would act unseen in every activity)
-  remoteNumberKeysEditable() {
-    if (this.remoteContextMode === 'device') return false;
-    const actId = this.remoteSelectedActivityId || document.getElementById('remoteActivitySelect')?.value || '-1';
-    return Boolean(this.remoteIsScreenless) || String(actId) !== '-1';
-  }
-
-  // Binds each key of aliases to the first of its alias commands devId has
-  applyRemoteAutoMap(devId, aliases) {
+    const devId = scopeDevId ? String(scopeDevId) : presetSel?.value;
     const actId = this.remoteSelectedActivityId || document.getElementById('remoteActivitySelect')?.value || '-1';
     if (!devId) return alert(t('select_target_dev_first', 'Select target device first.'));
     const dev = (this.inventory.devices || []).find(d => String(d.id) === String(devId));
     if (!dev || !dev.commands) return alert(t('dev_has_no_cmds', 'Device has no commands.'));
 
-    const norm = normKeyName;
+    const norm = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+    // Each key takes the first alias the device has (in this order). PowerOffActivity is not
+    // here: hub_rf ends the activity on that key itself and never reads its mapping.
+    const aliases = {
+      DirectionUp: ['up', 'directionup'],
+      DirectionDown: ['down', 'directiondown'],
+      DirectionLeft: ['left', 'directionleft'],
+      DirectionRight: ['right', 'directionright'],
+      Select: ['ok', 'select', 'enter'],
+      Back: ['back', 'return', 'exit'],
+      Exit: ['exit', 'cancel'],
+      VolumeUp: ['volumeup', 'volup', 'vol up'],
+      VolumeDown: ['volumedown', 'voldown', 'vol down'],
+      VolumeMute: ['mute', 'volumemute'],
+      ChannelUp: ['channelup', 'chup', 'pageup'],
+      ChannelDown: ['channeldown', 'chdown', 'pagedown'],
+      Rewind: ['rewind', 'rev'],
+      Play: ['play', 'playpause'],
+      FastForward: ['fastforward', 'forward', 'ffwd'],
+      Pause: ['pause', 'playpause'],
+      Stop: ['stop'],
+      Record: ['record', 'rec'],
+      Menu: ['menu', 'topmenu', 'homemenu'],
+      Info: ['info', 'display', 'guide'],
+      Guide: ['guide', 'epg']
+    };
 
     // The map the editor shows: the device's own one in device scope, else the activity's
     const scope = this.remoteContextMode === 'device' ? 'devices' : 'activities';
@@ -1029,40 +655,6 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
     showToast(tf('auto_mapped_remote', { count: mapped }), mapped ? 'success' : 'warning');
   }
 
-  /* A screen button leaving the Sleep Timer target: the label and icon that target filled in go
-   * with it (ones the user typed or picked stay) */
-  dropSleepTimerDefaults(btn) {
-    if (btn.label === t('map_action_sleep_timer')) delete btn.label;
-    if (btn.icon === 'footermenu_sleeptimer.png') delete btn.icon;
-    return btn;
-  }
-
-  pruneDefaultDeviceScreenButtons() {
-    const devs = this.inventory?.devices;
-    const mapDevs = this.remoteMapData?.devices;
-    if (!Array.isArray(devs) || !mapDevs || typeof mapDevs !== 'object') return;
-    for (const [devId, devObj] of Object.entries(mapDevs)) {
-      if (!devObj || typeof devObj !== 'object' || !Array.isArray(devObj.screen_buttons)) continue;
-      const curDev = devs.find(d => String(d.id) === String(devId));
-      const cmds = curDev?.commands;
-      if (!Array.isArray(cmds) || cmds.length === 0 || devObj.screen_buttons.length !== cmds.length) continue;
-      const isExactCopy = devObj.screen_buttons.every((b, i) => {
-        const cName = cmds[i]?.name || '';
-        return b && typeof b === 'object'
-          && !b.action && !b.icon
-          && (!b.width || b.width === '100%')
-          && !b.iconOnly && !b.icon_only && !b.confirm
-          && !b.commandId && !b.transport && !b.plugin
-          && (!b.deviceId || String(b.deviceId) === String(devId))
-          && b.command === cName && (b.label || '') === cName;
-      });
-      if (isExactCopy) {
-        delete devObj.screen_buttons;
-        if (Object.keys(devObj).length === 0) delete mapDevs[devId];
-      }
-    }
-  }
-
   renderRemoteScreenButtons() {
     const sbtnsList = document.getElementById('remoteScreenButtonsList');
     const preview = document.getElementById('remoteScreenPreview');
@@ -1082,69 +674,57 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
 
     let sbtns = [];
     let curDev = null;
-    let curDevId = null;
-    let isDevCustom = false;
 
     if (isDevScope) {
       const devSel = document.getElementById('remoteDeviceSelect');
-      curDevId = this.remoteSelectedDeviceId || devSel?.value || (devs[0]?.id);
-      curDev = devs.find(d => String(d.id) === String(curDevId)) || devs[0];
-      const devObj = this.remoteMapData.devices?.[curDevId];
-      isDevCustom = Array.isArray(devObj?.screen_buttons);
-      if (isDevCustom) {
-        sbtns = devObj.screen_buttons;
-      } else if (curDev && Array.isArray(curDev.commands) && curDev.commands.length > 0) {
-        sbtns = curDev.commands.map(c => ({
-          label: c.name || '',
-          deviceId: String(curDevId),
-          command: c.name,
-          icon: ''
-        }));
+      const devId = this.remoteSelectedDeviceId || devSel?.value || (devs[0]?.id);
+      if (!this.remoteMapData.devices) this.remoteMapData.devices = {};
+      if (!this.remoteMapData.devices[devId]) this.remoteMapData.devices[devId] = {};
+      const devObj = this.remoteMapData.devices[devId];
+      curDev = devs.find(d => String(d.id) === String(devId)) || devs[0];
+
+      // Auto-populate with all device commands by default if not populated yet
+      if (!Array.isArray(devObj.screen_buttons)) {
+        if (curDev && Array.isArray(curDev.commands) && curDev.commands.length > 0) {
+          devObj.screen_buttons = curDev.commands.map(c => ({
+            label: c.name || '',
+            deviceId: String(devId),
+            command: c.name,
+            icon: ''
+          }));
+        } else {
+          devObj.screen_buttons = [];
+        }
       }
+      sbtns = devObj.screen_buttons;
     } else {
       const actId = this.remoteSelectedActivityId || document.getElementById('remoteActivitySelect')?.value || '-1';
-      const actObj = this.remoteMapData.activities?.[actId];
-      sbtns = Array.isArray(actObj?.screen_buttons) ? actObj.screen_buttons : [];
-    }
-
-    const ensureWritableScreenButtons = () => {
-      if (!isDevScope) return sbtns;
-      if (!this.remoteMapData.devices) this.remoteMapData.devices = {};
-      if (!this.remoteMapData.devices[curDevId]) this.remoteMapData.devices[curDevId] = {};
-      const devObj = this.remoteMapData.devices[curDevId];
-      if (!Array.isArray(devObj.screen_buttons)) {
-        devObj.screen_buttons = sbtns.map(b => ({ ...b }));
-        sbtns = devObj.screen_buttons;
-        const wrap = document.getElementById('resetDeviceScreenButtonsWrap');
-        if (wrap) wrap.style.display = 'flex';
+      if (!this.remoteMapData.activities) this.remoteMapData.activities = {};
+      if (!this.remoteMapData.activities[actId]) this.remoteMapData.activities[actId] = {};
+      const actObj = this.remoteMapData.activities[actId];
+      if (!Array.isArray(actObj.screen_buttons)) {
+        actObj.screen_buttons = [];
       }
-      return sbtns;
-    };
+      sbtns = actObj.screen_buttons;
+    }
 
     // Update screen preview inside the vector remote visual
     if (preview) {
-      const fontCls = this.remoteConfig?.fontSize === 'xlarge' ? 'font-xlarge'
-        : (this.remoteConfig?.fontSize === 'large' ? 'font-large' : '');
-      preview.className = `remote-screen-preview${fontCls ? ' ' + fontCls : ''}`;
       if (sbtns.length === 0) {
         preview.innerHTML = `
-          <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;width:100%;min-height:90px;color:#64748b;font-size:8px;text-align:center;padding:12px 4px;gap:4px;">
+          <div style="display:flex;flex-direction:column;align-items:center;justify-content:center;min-height:90px;color:#64748b;font-size:8px;text-align:center;padding:12px 4px;gap:4px;">
             <span style="font-size:12px;opacity:0.6;">📱</span>
             <span>${t('no_screen_buttons')}</span>
             <span style="font-size:7px;opacity:0.7;">${t('add_buttons_below')}</span>
           </div>
         `;
       } else {
-        preview.innerHTML = sbtns.slice(0, 12).map((b, idx) => {
+        preview.innerHTML = sbtns.slice(0, 6).map((b, idx) => {
           const text = b.label || 'Btn ' + (idx + 1);  // i18n-ok: the default label the Hub stores
-          const w = String(b.width || '100');
-          const wCls = w === '50' ? 'w-50' : (w === '33' ? 'w-33' : 'w-100');
-          const hideLbl = Boolean(b.iconOnly && b.icon);
-          const cfmCls = b.confirm ? ' is-confirm' : '';
           return `
-            <div class="remote-screen-tile ${wCls}${cfmCls}" title="${escapeHtml(text)}" style="display:flex;align-items:center;justify-content:center;gap:3px;overflow:hidden;padding:3px 4px;">
-              ${getScreenBtnIconSvg(b.icon, b.label, w === '33' ? 10 : 11)}
-              ${hideLbl ? '' : `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(text)}</span>`}
+            <div class="remote-screen-tile" title="${escapeHtml(text)}" style="display:flex;align-items:center;justify-content:center;gap:4px;overflow:hidden;padding:0 3px;">
+              ${getScreenBtnIconSvg(b.icon, b.label, 11)}
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(text)}</span>
             </div>
           `;
         }).join('');
@@ -1153,88 +733,35 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
 
     this.updateRemoteScreenCanvas();
 
+    // Update screen buttons list editor
     if (!sbtnsList) return;
-    const resetHtml = isDevScope
-      ? `<div id="resetDeviceScreenButtonsWrap" style="display:${isDevCustom ? 'flex' : 'none'};justify-content:flex-end;margin-bottom:8px;">
-           <button type="button" id="resetDeviceScreenButtonsBtn" class="btn btn-xs btn-secondary">${escapeHtml(t('screen_btns_use_device_cmds'))}</button>
-         </div>`
-      : '';
-
-    this._renderBtnEditorList({
-      containerEl: sbtnsList,
-      list: sbtns,
-      listType: 'screen',
-      isDevScope,
-      curDev,
-      devs,
-      prefixHtml: resetHtml,
-      ensureWritableList: ensureWritableScreenButtons,
-      onChange: () => this.renderRemoteScreenButtons(),
-      onLabelInput: () => {
-        this.renderRemoteScreenButtons();
-      },
-      emptyMsg: isDevScope ? t('screen_btns_none_device') : t('screen_btns_none_activity'),
-      placeholder: t('screen_btn_label_ph')
-    });
-
-    document.getElementById('resetDeviceScreenButtonsBtn')?.addEventListener('click', () => {
-      if (this.remoteMapData.devices?.[curDevId]) {
-        delete this.remoteMapData.devices[curDevId].screen_buttons;
-        if (Object.keys(this.remoteMapData.devices[curDevId]).length === 0) {
-          delete this.remoteMapData.devices[curDevId];
-        }
-      }
-      this.renderRemoteScreenButtons();
-    });
-  }
-
-  /* Renders & wires either screen_buttons or favorites editor lists without duplicating row logic */
-  _renderBtnEditorList({ containerEl, list, listType, isDevScope, curDev, devs, prefixHtml = '', ensureWritableList = null, onChange, onLabelInput, emptyMsg, placeholder }) {
-    if (!containerEl) return;
-    if (list.length === 0) {
-      containerEl.innerHTML = `${prefixHtml}<div class="subtle" style="font-size: 13px; padding: 8px 0;">${escapeHtml(emptyMsg)}</div>`;
+    if (sbtns.length === 0) {
+      const msg = isDevScope
+        ? escapeHtml(t('screen_btns_none_device'))
+        : escapeHtml(t('screen_btns_none_activity'));
+      sbtnsList.innerHTML = `<div class="subtle" style="font-size: 13px; padding: 8px 0;">${msg}</div>`;
       return;
     }
 
-    const getWritable = ensureWritableList || (() => list);
-    const showWidth = listType === 'screen' && !isDevScope;
-    const showExtra = !this.remoteIsScreenless;
-    containerEl.innerHTML = prefixHtml + list.map((btn, idx) => {
-      const isSleep = !isDevScope && btn.action === 'sleep_timer';
-      const sleepOpt = isDevScope ? ''
-        : `<option value="${SLEEP_TIMER_TARGET}" ${isSleep ? 'selected' : ''}>${escapeHtml(t('sleep_timer_dev_opt'))}</option>`;
+    sbtnsList.innerHTML = sbtns.map((btn, idx) => {
       const devOpts = isDevScope
         ? `<option value="${escapeHtml(curDev?.id)}">${escapeHtml(curDev?.name || curDev?.id)}</option>`
-        : devs.map(d => `<option value="${escapeHtml(d.id)}" ${!isSleep && String(d.id) === String(btn.deviceId) ? 'selected' : ''}>${escapeHtml(d.name || d.id)}</option>`).join('') + sleepOpt;
+        : devs.map(d => `<option value="${escapeHtml(d.id)}" ${String(d.id) === String(btn.deviceId) ? 'selected' : ''}>${escapeHtml(d.name || d.id)}</option>`).join('');
       const targetDev = isDevScope ? curDev : (devs.find(d => String(d.id) === String(btn.deviceId)) || devs[0]);
       const cmds = targetDev?.commands || [];
-      const cmdCounts = {};
-      cmds.forEach(c => { const k = String(c.name || '').toLowerCase(); cmdCounts[k] = (cmdCounts[k] || 0) + 1; });
-      const hasIdMatch = Boolean(btn.commandId && cmds.some(c => c.id === btn.commandId));
-      let cmdMatched = false;
-      const cmdOpts = isSleep
-        ? this.sleepTimerOptionsHtml(btn.minutes)
-        : cmds.map(c => {
-            const dup = cmdCounts[String(c.name || '').toLowerCase()] > 1;
-            const badge = c.transport === 'plugin' && c.plugin ? c.plugin : (c.transport ? c.transport.toUpperCase() : '');
-            const label = (dup && badge) ? `${c.name} [${badge}]` : c.name;
-            const sel = !cmdMatched && (hasIdMatch ? c.id === btn.commandId : c.name === btn.command);
-            if (sel) cmdMatched = true;
-            return `<option value="${escapeHtml(c.name)}" data-cmd-id="${escapeHtml(c.id || '')}" data-tr="${escapeHtml(c.transport || '')}" data-plug="${escapeHtml(c.plugin || '')}" ${sel ? 'selected' : ''}>${escapeHtml(label)}</option>`;
-          }).join('');
+      const cmdOpts = cmds.map(c => `<option value="${escapeHtml(c.name)}" ${c.name === btn.command ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
       const iconUrl = btn.icon ? getStockIconUrl(btn.icon) : '';
       const iconDispName = btn.icon ? this.formatIconDisplayName(btn.icon) : t('pick_icon');
       const shouldInvert = isDarkMonochromeIcon(btn.icon);
-      const wVal = String(btn.width || '100');
 
       return `
         <div class="screen-btn-row" data-idx="${idx}">
           <span class="screen-btn-num">${idx + 1}</span>
           <div style="display: flex; gap: 2px;">
             <button type="button" class="btn btn-xs btn-ghost screen-btn-up" title="${escapeHtml(t('move_up'))}" ${idx === 0 ? 'disabled style="opacity:0.3;cursor:default;"' : ''}>▲</button>
-            <button type="button" class="btn btn-xs btn-ghost screen-btn-down" title="${escapeHtml(t('move_down'))}" ${idx === list.length - 1 ? 'disabled style="opacity:0.3;cursor:default;"' : ''}>▼</button>
+            <button type="button" class="btn btn-xs btn-ghost screen-btn-down" title="${escapeHtml(t('move_down'))}" ${idx === sbtns.length - 1 ? 'disabled style="opacity:0.3;cursor:default;"' : ''}>▼</button>
           </div>
-          <input type="text" class="form-control screen-btn-label" maxlength="32" value="${escapeHtml(btn.label || '')}" placeholder="${escapeHtml(placeholder)}" style="font-size: 12px; padding: 4px 8px;">
+          <input type="text" class="form-control screen-btn-label" maxlength="32" value="${escapeHtml(btn.label || '')}" placeholder="${escapeHtml(t('screen_btn_label_ph'))}" style="font-size: 12px; padding: 4px 8px;">
           <button type="button" class="btn btn-xs btn-secondary btn-screen-btn-icon" title="${escapeHtml(t('choose_icon'))}" style="display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; font-size: 11px; height: 30px; text-align: left; overflow: hidden;">
             ${iconUrl ? `<img src="${iconUrl}" data-icon-key="${escapeHtml(btn.icon)}" class="stock-icon-img ${shouldInvert ? 'invert-white' : ''}" style="width: 16px; height: 16px; flex-shrink: 0;" onload="if(window.__harmonyAutoInvert)window.__harmonyAutoInvert(this)" onerror="this.style.display='none'" />` : '<span style="opacity: 0.6; font-size: 13px;">🖼</span>'}
             <span class="screen-btn-icon-text" style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 95px;">${escapeHtml(iconDispName)}</span>
@@ -1245,239 +772,84 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
           <select class="form-control screen-btn-cmd" style="font-size: 12px; padding: 4px 6px;">
             ${cmdOpts}
           </select>
-          ${showWidth ? `
-            <select class="form-control screen-btn-width" title="${escapeHtml(t('btn_width_lbl'))}">
-              <option value="100" ${wVal === '100' ? 'selected' : ''}>100%</option>
-              <option value="50" ${wVal === '50' ? 'selected' : ''}>50%</option>
-              <option value="33" ${wVal === '33' ? 'selected' : ''}>33%</option>
-            </select>
-          ` : ''}
-          ${showExtra ? `
-            <div class="screen-btn-opts">
-              <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;margin:0;">
-                <input type="checkbox" class="screen-btn-icon-only" ${btn.iconOnly ? 'checked' : ''}>
-                <span>${escapeHtml(t('icon_only_lbl'))}</span>
-              </label>
-              <label style="display:inline-flex;align-items:center;gap:3px;cursor:pointer;margin:0;">
-                <input type="checkbox" class="screen-btn-confirm" ${btn.confirm ? 'checked' : ''}>
-                <span>${escapeHtml(t('require_confirm_lbl'))}</span>
-              </label>
-            </div>
-          ` : ''}
           <button type="button" class="btn btn-xs btn-ghost screen-btn-del" title="${escapeHtml(t('remove_btn'))}" style="color: var(--danger); font-size: 14px; padding: 2px 6px;">✕</button>
         </div>
       `;
     }).join('');
 
-    containerEl.querySelectorAll('.screen-btn-row').forEach(row => {
+    // Attach row events
+    sbtnsList.querySelectorAll('.screen-btn-row').forEach(row => {
       const idx = parseInt(row.getAttribute('data-idx'), 10);
       const lblIn = row.querySelector('.screen-btn-label');
       const iconBtn = row.querySelector('.btn-screen-btn-icon');
       const devSel = row.querySelector('.screen-btn-dev');
       const cmdSel = row.querySelector('.screen-btn-cmd');
-      const wSel = row.querySelector('.screen-btn-width');
-      const ioChk = row.querySelector('.screen-btn-icon-only');
-      const cfmChk = row.querySelector('.screen-btn-confirm');
       const delBtn = row.querySelector('.screen-btn-del');
       const upBtn = row.querySelector('.screen-btn-up');
       const downBtn = row.querySelector('.screen-btn-down');
 
-      lblIn?.addEventListener('input', (e) => {
-        const wList = getWritable();
-        wList[idx].label = e.target.value.trim();
-        this.updateRemoteScreenCanvas();
-        if (listType === 'screen') {
-          const preview = document.getElementById('remoteScreenPreview');
-          const tile = preview?.querySelectorAll('.remote-screen-tile')?.[idx];
-          if (tile && idx < 12) {
-            const text = list[idx].label || `#${idx + 1}`;
-            const hideLbl = Boolean(list[idx].iconOnly && list[idx].icon);
-            const ic = getScreenBtnIconSvg(list[idx].icon, list[idx].label, 11);
-            tile.innerHTML = `${ic}${hideLbl ? '' : `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(text)}</span>`}`;
-            tile.setAttribute('title', text);
+      const updatePreviewTile = () => {
+        if (preview && idx < 6) {
+          const tiles = preview.querySelectorAll('.remote-screen-tile');
+          if (tiles[idx]) {
+            const text = sbtns[idx].label || `Btn ${idx + 1}`;
+            tiles[idx].innerHTML = `
+              ${getScreenBtnIconSvg(sbtns[idx].icon, sbtns[idx].label, 11)}
+              <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(text)}</span>
+            `;
+            tiles[idx].setAttribute('title', text);
           }
-        } else if (onLabelInput) {
-          onLabelInput();
         }
+      };
+
+      lblIn?.addEventListener('input', (e) => {
+        sbtns[idx].label = e.target.value.trim();
+        updatePreviewTile();
+        this.updateRemoteScreenCanvas();
       });
 
       iconBtn?.addEventListener('click', () => {
         this.openIconPicker((selectedIcon) => {
-          const wList = getWritable();
-          wList[idx].icon = selectedIcon;
-          onChange();
-        }, list[idx].icon);
+          sbtns[idx].icon = selectedIcon;
+          this.renderRemoteScreenButtons();
+        }, sbtns[idx].icon);
       });
 
       upBtn?.addEventListener('click', () => {
         if (idx > 0) {
-          const wList = getWritable();
-          const item = wList.splice(idx, 1)[0];
-          wList.splice(idx - 1, 0, item);
-          onChange();
+          const item = sbtns.splice(idx, 1)[0];
+          sbtns.splice(idx - 1, 0, item);
+          this.renderRemoteScreenButtons();
         }
       });
 
       downBtn?.addEventListener('click', () => {
-        if (idx < list.length - 1) {
-          const wList = getWritable();
-          const item = wList.splice(idx, 1)[0];
-          wList.splice(idx + 1, 0, item);
-          onChange();
+        if (idx < sbtns.length - 1) {
+          const item = sbtns.splice(idx, 1)[0];
+          sbtns.splice(idx + 1, 0, item);
+          this.renderRemoteScreenButtons();
         }
-      });
-
-      wSel?.addEventListener('change', (e) => {
-        const wList = getWritable();
-        if (e.target.value === '100') delete wList[idx].width;
-        else wList[idx].width = e.target.value;
-        onChange();
-      });
-
-      ioChk?.addEventListener('change', (e) => {
-        const wList = getWritable();
-        if (e.target.checked) wList[idx].iconOnly = true;
-        else delete wList[idx].iconOnly;
-        onChange();
-      });
-
-      cfmChk?.addEventListener('change', (e) => {
-        const wList = getWritable();
-        if (e.target.checked) wList[idx].confirm = true;
-        else delete wList[idx].confirm;
-        onChange();
       });
 
       devSel?.addEventListener('change', (e) => {
-        const wList = getWritable();
         const newDevId = e.target.value;
-        if (newDevId === SLEEP_TIMER_TARGET) {
-          delete wList[idx].deviceId;
-          delete wList[idx].command;
-          delete wList[idx].commandId;
-          delete wList[idx].transport;
-          delete wList[idx].plugin;
-          delete wList[idx].minutes;
-          wList[idx].action = 'sleep_timer';
-          if (!wList[idx].label) wList[idx].label = t('map_action_sleep_timer');
-          if (!wList[idx].icon) wList[idx].icon = 'footermenu_sleeptimer.png';
-          if (cmdSel) cmdSel.innerHTML = this.sleepTimerOptionsHtml(undefined);
-          onChange();
-          return;
-        }
-        const wasSleep = wList[idx].action === 'sleep_timer';
-        if (wasSleep) this.dropSleepTimerDefaults(wList[idx]);
-        delete wList[idx].action;
-        delete wList[idx].minutes;
-        wList[idx].deviceId = newDevId;
+        sbtns[idx].deviceId = newDevId;
         const d = devs.find(x => String(x.id) === String(newDevId));
         if (cmdSel && d) {
-          const dCmds = d.commands || [];
-          const dCounts = {};
-          dCmds.forEach(c => { const k = String(c.name || '').toLowerCase(); dCounts[k] = (dCounts[k] || 0) + 1; });
-          cmdSel.innerHTML = dCmds.map(c => {
-            const dup = dCounts[String(c.name || '').toLowerCase()] > 1;
-            const badge = c.transport === 'plugin' && c.plugin ? c.plugin : (c.transport ? c.transport.toUpperCase() : '');
-            const label = (dup && badge) ? `${c.name} [${badge}]` : c.name;
-            return `<option value="${escapeHtml(c.name)}" data-cmd-id="${escapeHtml(c.id || '')}" data-tr="${escapeHtml(c.transport || '')}" data-plug="${escapeHtml(c.plugin || '')}">${escapeHtml(label)}</option>`;
-          }).join('');
-          wList[idx].command = dCmds[0]?.name || '';
-          if (dCmds[0]?.id) wList[idx].commandId = dCmds[0].id;
-          else delete wList[idx].commandId;
-          if (dCmds[0]?.transport) wList[idx].transport = dCmds[0].transport;
-          else delete wList[idx].transport;
-          if (dCmds[0]?.plugin) wList[idx].plugin = dCmds[0].plugin;
-          else delete wList[idx].plugin;
+          cmdSel.innerHTML = (d.commands || []).map(c => `<option value="${escapeHtml(c.name)}">${escapeHtml(c.name)}</option>`).join('');
+          sbtns[idx].command = d.commands?.[0]?.name || '';
         }
-        if (wasSleep) onChange();
       });
 
       cmdSel?.addEventListener('change', (e) => {
-        const wList = getWritable();
-        if (wList[idx].action === 'sleep_timer') {
-          if (e.target.value === 'menu') delete wList[idx].minutes;
-          else wList[idx].minutes = parseInt(e.target.value, 10) || 0;
-        } else {
-          wList[idx].command = e.target.value;
-          const selOpt = cmdSel.selectedOptions?.[0] || cmdSel.options?.[cmdSel.selectedIndex];
-          if (selOpt?.dataset?.cmdId) wList[idx].commandId = selOpt.dataset.cmdId;
-          else delete wList[idx].commandId;
-          if (selOpt?.dataset?.tr) wList[idx].transport = selOpt.dataset.tr;
-          else delete wList[idx].transport;
-          if (selOpt?.dataset?.plug) wList[idx].plugin = selOpt.dataset.plug;
-          else delete wList[idx].plugin;
-        }
+        sbtns[idx].command = e.target.value;
       });
 
       delBtn?.addEventListener('click', () => {
-        getWritable().splice(idx, 1);
-        onChange();
+        sbtns.splice(idx, 1);
+        this.renderRemoteScreenButtons();
       });
     });
-  }
-
-  _renderFavGridPreview(actObj, favs) {
-    const gridPrev = document.getElementById('remoteFavGridPreview');
-    if (!gridPrev) return;
-    gridPrev.style.opacity = actObj.favoritesEnabled ? '1' : '0.45';
-    if (favs.length === 0) {
-      gridPrev.innerHTML = `<div style="grid-column:1 / -1;text-align:center;font-size:11px;color:#64748b;padding:10px;">${escapeHtml(t('favorites_empty'))}</div>`;
-    } else {
-      gridPrev.innerHTML = favs.slice(0, 12).map((b, i) => {
-        const lbl = b.label || b.command || `#${i + 1}`;
-        const hideTxt = (actObj.favoritesIconOnly || b.iconOnly) && b.icon;
-        const ic = getScreenBtnIconSvg(b.icon, b.label, hideTxt ? 22 : 16);
-        return `<div class="remote-fav-cell${b.confirm ? ' is-confirm' : ''}" title="${escapeHtml(lbl)}">${ic}${hideTxt ? '' : `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;">${escapeHtml(lbl)}</span>`}</div>`;
-      }).join('') + (favs.length > 12 ? `<div style="grid-column:1 / -1;text-align:center;font-size:10px;color:var(--accent);">+${favs.length - 12} (${escapeHtml(t('favorites_scrollable'))})</div>` : '');
-    }
-  }
-
-  renderRemoteFavorites() {
-    const actId = this.remoteSelectedActivityId || document.getElementById('remoteActivitySelect')?.value || '-1';
-    if (String(actId) === '-1' || this.remoteContextMode === 'device') return;
-    const actObj = this.remoteMapData?.activities?.[actId] || {};
-    const favs = Array.isArray(actObj.favorites) ? actObj.favorites : [];
-
-    const enChk = document.getElementById('remoteFavEnabledChk');
-    const ioChk = document.getElementById('remoteFavIconOnlyChk');
-    if (enChk) enChk.checked = Boolean(actObj.favoritesEnabled);
-    if (ioChk) ioChk.checked = Boolean(actObj.favoritesIconOnly);
-
-    const devs = this.inventory.devices || [];
-    this._renderFavGridPreview(actObj, favs);
-
-    this._renderBtnEditorList({
-      containerEl: document.getElementById('remoteFavoritesList'),
-      list: favs,
-      listType: 'favorites',
-      isDevScope: false,
-      curDev: null,
-      devs,
-      onChange: () => this.renderRemoteFavorites(),
-      onLabelInput: () => this._renderFavGridPreview(actObj, favs),
-      emptyMsg: t('favorites_empty'),
-      placeholder: t('favorite_label_ph')
-    });
-  }
-
-  addRemoteFavorite() {
-    const actId = this.remoteSelectedActivityId || document.getElementById('remoteActivitySelect')?.value || '-1';
-    if (String(actId) === '-1' || this.remoteContextMode === 'device') return;
-    if (!this.remoteMapData.activities) this.remoteMapData.activities = {};
-    if (!this.remoteMapData.activities[actId]) this.remoteMapData.activities[actId] = {};
-    const actObj = this.remoteMapData.activities[actId];
-    if (!Array.isArray(actObj.favorites)) actObj.favorites = [];
-    if (actObj.favorites.length >= 48) return;
-    const devs = this.inventory.devices || [];
-    const firstDev = devs[0];
-    actObj.favoritesEnabled = true;
-    actObj.favorites.push({
-      label: `Fav ${actObj.favorites.length + 1}`, // i18n-ok: default favorite label
-      icon: '',
-      deviceId: firstDev ? String(firstDev.id) : '',
-      command: firstDev?.commands?.[0]?.name || ''
-    });
-    this.renderRemoteFavorites();
   }
 
   // Draws the remote screen with the firmware's renderer from the page's unsaved state. The
@@ -1547,33 +919,16 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
 
     if (this.remoteContextMode === 'device') {
       const devId = this.remoteSelectedDeviceId || document.getElementById('remoteDeviceSelect')?.value || (this.inventory.devices?.[0]?.id);
-      const dev = (this.inventory.devices || []).find(d => String(d.id) === String(devId));
-      const existing = this.remoteMapData.devices?.[devId]?.screen_buttons;
-      const curLen = Array.isArray(existing) ? existing.length : (dev?.commands?.length || 0);
-      if (curLen >= 255) {
-        return alert(t("max_screen_buttons"));
-      }
       if (!this.remoteMapData.devices) this.remoteMapData.devices = {};
       if (!this.remoteMapData.devices[devId]) this.remoteMapData.devices[devId] = {};
       const devObj = this.remoteMapData.devices[devId];
-      if (!Array.isArray(devObj.screen_buttons)) {
-        devObj.screen_buttons = (dev?.commands || []).map(c => ({
-          label: c.name || '',
-          deviceId: String(devId),
-          command: c.name,
-          icon: ''
-        }));
-      }
+      if (!Array.isArray(devObj.screen_buttons)) devObj.screen_buttons = [];
       sbtns = devObj.screen_buttons;
       targetDevId = String(devId);
+      const dev = (this.inventory.devices || []).find(d => String(d.id) === String(devId));
       firstCmd = dev?.commands?.[0]?.name || '';
     } else {
       const actId = this.remoteSelectedActivityId || document.getElementById('remoteActivitySelect')?.value || '-1';
-      const existing = this.remoteMapData.activities?.[actId]?.screen_buttons;
-      /* the config push carries 255 entries per remote, with room kept for the activity start/stop keys */
-      if (Array.isArray(existing) && existing.length >= 240) {
-        return alert(t("max_screen_buttons"));
-      }
       if (!this.remoteMapData.activities) this.remoteMapData.activities = {};
       if (!this.remoteMapData.activities[actId]) this.remoteMapData.activities[actId] = {};
       const actObj = this.remoteMapData.activities[actId];
@@ -1585,6 +940,10 @@ export class HarmonyAppRemotesScreen extends HarmonyAppRemotesB25 {
       firstCmd = firstDev?.commands?.[0]?.name || '';
     }
 
+    /* the config push carries 255 entries per remote, with room kept for the activity start/stop keys */
+    if (sbtns.length >= 240) {
+      return alert(t("max_screen_buttons"));
+    }
     sbtns.push({
       label: `Btn ${sbtns.length + 1}`,  // i18n-ok: default label stored on the Hub
       icon: '',

@@ -1,5 +1,4 @@
 #include "http_api_system.h"
-#include "ota_source.h"
 #include "hub_info.h"
 #include "hub_mdns.h"
 #include "http_util.h"
@@ -16,11 +15,10 @@
 #include "harmony_version.h"
 #include "resource_cache.h"
 #include "cJSON.h"
+#include "sha256.h"
 #include "timezone_db.h"
 #include "hub_led.h"
 #include "http_api_ota.h"
-#include "hub_cmd.h"
-#include "hub_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -34,7 +32,6 @@
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <sys/socket.h>
-#include <sys/utsname.h>
 
 extern int g_dry_run;
 
@@ -53,24 +50,136 @@ static void get_disk_space_kb(uint64_t *total_kb, uint64_t *free_kb) {
     }
 }
 
-/* /cache on the file system of /data (the Linux 6.18 system's one data partition, or both on a
- * USB stick): the same blocks, counted once (as data) */
-static int cache_shares_data(void) {
-    struct statvfs d, c;
-    if (statvfs("/data", &d) != 0 || statvfs("/cache", &c) != 0) return 0;
-    return d.f_frsize == c.f_frsize && d.f_blocks == c.f_blocks && d.f_bfree == c.f_bfree;
-}
-
-/* 0 and 0 when /cache shares the data file system (cache_shares_data) */
 static void get_cache_space_kb(uint64_t *total_kb, uint64_t *free_kb) {
     struct statvfs sv;
     *total_kb = 0;
     *free_kb = 0;
-    if (cache_shares_data()) return;
     if (statvfs("/cache", &sv) == 0 && sv.f_frsize > 0) {
         *total_kb = ((uint64_t)sv.f_blocks * sv.f_frsize) / 1024;
         *free_kb = ((uint64_t)sv.f_bavail * sv.f_frsize) / 1024;
     }
+}
+
+static uint64_t get_directory_size_bytes(const char *path) {
+    DIR *d = opendir(path);
+    if (!d) return 0;
+    uint64_t total = 0;
+    struct dirent *de;
+    char subpath[512];
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        int n = snprintf(subpath, sizeof(subpath), "%s/%s", path, de->d_name);
+        if (n < 0 || (size_t)n >= sizeof(subpath)) continue;
+        struct stat st;
+        if (lstat(subpath, &st) == 0) {
+            if (S_ISDIR(st.st_mode)) {
+                total += get_directory_size_bytes(subpath);
+            } else {
+                total += (uint64_t)st.st_size;
+            }
+        }
+    }
+    closedir(d);
+    return total;
+}
+
+#define STOCK_RES_DIR "/data/resources"
+/* Written by tools/backup_hub.py once a local archive holds exactly the stock files there, as
+ * "<archive name> <fingerprint>": the only way back after the delete, so the route refuses
+ * unless the fingerprint matches the files now in /data/resources */
+#define STOCK_RES_SAVED "/data/harmony/stock_resources_saved"
+
+/* Apparent size (st_size). /data is JFFS2 (compressed), so the flash space they take is smaller. */
+static uint64_t get_stock_resources_kb(void) {
+    struct stat st;
+    if (lstat(STOCK_RES_DIR, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+    uint64_t bytes = get_directory_size_bytes(STOCK_RES_DIR);
+    return (bytes > 0) ? ((bytes + 1023) / 1024) : 0;
+}
+
+/* XOR of sha256("<size> <path below /data/resources>") over every entry but directories (a link
+ * counts as size 0), so the walk order does not matter: tools/backup_hub.py stock_fingerprint().
+ * Returns -1 when a directory cannot be read or a path is too long. */
+static int stock_fingerprint_walk(const char *path, const char *rel, uint8_t acc[32], int *count) {
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    int rc = 0;
+    struct dirent *de;
+    char subpath[512], subrel[512], line[560];
+    while (rc == 0 && (de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        int n = snprintf(subpath, sizeof(subpath), "%s/%s", path, de->d_name);
+        int m = rel[0] ? snprintf(subrel, sizeof(subrel), "%s/%s", rel, de->d_name)
+                       : snprintf(subrel, sizeof(subrel), "%s", de->d_name);
+        struct stat st;
+        if (n < 0 || (size_t)n >= sizeof(subpath) || m < 0 || (size_t)m >= sizeof(subrel) ||
+            lstat(subpath, &st) != 0) {
+            rc = -1;
+        } else if (S_ISDIR(st.st_mode)) {
+            rc = stock_fingerprint_walk(subpath, subrel, acc, count);
+        } else {
+            int len = snprintf(line, sizeof(line), "%llu %s",
+                               S_ISLNK(st.st_mode) ? 0ULL : (unsigned long long)st.st_size, subrel);
+            uint8_t digest[32];
+            sha256_hash((const uint8_t *)line, (size_t)len, digest);
+            for (int i = 0; i < 32; i++) acc[i] ^= digest[i];
+            (*count)++;
+        }
+    }
+    closedir(d);
+    return rc;
+}
+
+/* "<count>:<64 hex>" of /data/resources into out (at least 80 bytes); -1 on a read error */
+static int stock_fingerprint(char *out, size_t out_len) {
+    uint8_t acc[32] = {0};
+    int count = 0;
+    if (stock_fingerprint_walk(STOCK_RES_DIR, "", acc, &count) != 0) return -1;
+    int n = snprintf(out, out_len, "%d:", count);
+    for (int i = 0; i < 32 && n > 0 && (size_t)n + 2 < out_len; i++) n += snprintf(out + n, out_len - (size_t)n, "%02x", acc[i]);
+    return 0;
+}
+
+/* The mark is "<copy name> <fingerprint>": a copy of exactly the files there now was saved */
+static int stock_resources_saved(void) {
+    size_t len = 0;
+    char *mark = read_file_text_alloc(STOCK_RES_SAVED, 1024, &len);
+    if (!mark) return 0;
+    while (len > 0 && (mark[len - 1] == '\n' || mark[len - 1] == '\r' || mark[len - 1] == ' ')) mark[--len] = '\0';
+    const char *sp = strrchr(mark, ' ');
+    char fp[80];
+    int ok = sp && sp != mark && stock_fingerprint(fp, sizeof(fp)) == 0 && strcmp(sp + 1, fp) == 0;
+    free(mark);
+    return ok;
+}
+
+static int stock_import_done(void) {
+    struct stat st;
+    return stat("/data/harmony/config/devices.json", &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+}
+
+/* Returns the number of entries that could not be removed (-1: path not opened) */
+static int empty_directory_contents(const char *path) {
+    DIR *d = opendir(path);
+    if (!d) return -1;
+    int failed = 0;
+    struct dirent *de;
+    char subpath[512];
+    while ((de = readdir(d)) != NULL) {
+        if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
+        int n = snprintf(subpath, sizeof(subpath), "%s/%s", path, de->d_name);
+        if (n < 0 || (size_t)n >= sizeof(subpath)) { failed++; continue; }
+        struct stat st;
+        if (lstat(subpath, &st) != 0) { failed++; continue; }
+        if (S_ISDIR(st.st_mode)) {
+            int sub = empty_directory_contents(subpath);
+            if (sub != 0 || rmdir(subpath) != 0) failed += (sub > 0) ? sub : 1;
+        } else if (unlink(subpath) != 0) {
+            failed++;
+        }
+    }
+    closedir(d);
+    return failed;
 }
 
 /* /etc is on flash: rewrite only when the content changes (every start applies the settings) */
@@ -119,16 +228,11 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
         struct hub_settings cs;
         config_store_get_settings(&cs);
         cJSON_AddStringToObject(st, "hub_name", cs.hub_name[0] ? cs.hub_name : "Harmony Hub");
-        char fw_now[128];
-        hub_info_firmware(fw_now, sizeof(fw_now));
-        cJSON_AddStringToObject(st, "firmware", fw_now);
+        cJSON_AddStringToObject(st, "firmware", "4.15.600");
         hub_info_add_status_fields(st, &cs);
         cJSON_AddStringToObject(st, "activity", orch_get_current_activity());
         cJSON_AddNumberToObject(st, "state", (int)orch_get_state());
         cJSON_AddBoolToObject(st, "busy", orch_is_busy() ? 1 : 0);
-        /* what an import may still add to devices.json (commands-batch answers 413 past it) */
-        cJSON_AddNumberToObject(st, "devicesBytes", (double)config_store_devices_bytes());
-        cJSON_AddNumberToObject(st, "configMaxBytes", CONFIG_FILE_MAX_BYTES);
         char local_ip[64];
         net_get_local_ip(client_fd, local_ip, sizeof(local_ip));
         cJSON_AddStringToObject(st, "ip", local_ip);
@@ -140,7 +244,7 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
         get_cache_space_kb(&cache_total_kb, &cache_free_kb);
         cJSON_AddNumberToObject(st, "cache_total_kb", (double)cache_total_kb);
         cJSON_AddNumberToObject(st, "cache_free_kb", (double)cache_free_kb);
-        /* updating (and update_state, update_run, update_target, update_error): hub_info_add_status_fields */
+        cJSON_AddBoolToObject(st, "updating", ota_update_busy());
 
         int auth_on = 0;
         load_user_accounts(NULL, 0, &auth_on);
@@ -245,45 +349,23 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
 
         char log_buf[16384] = {0};
         if (strcmp(src, "system") == 0) {
-            FILE *p = popen("dmesg 2>/dev/null | tail -c 6000; logread 2>/dev/null | tail -c 10000", "r");
+            FILE *p = popen("logread 2>/dev/null || dmesg 2>/dev/null", "r");
             if (p) {
                 size_t rd = fread(log_buf, 1, sizeof(log_buf) - 1, p);
                 log_buf[rd] = '\0';
                 pclose(p);
             }
         } else {
-            /* The last 12 KB: from <log>.1 (what init.sh kept at the last cut) and the live file */
-            size_t used = 0;
-            long live_sz = 0;
             FILE *f = fopen(filepath, "r");
-            if (f) {
-                fseek(f, 0, SEEK_END);
-                live_sz = ftell(f);
-                fclose(f);
-            }
-            if (live_sz < 12288) {
-                char old_path[64];
-                snprintf(old_path, sizeof(old_path), "%s.1", filepath);
-                FILE *o = fopen(old_path, "r");
-                if (o) {
-                    fseek(o, 0, SEEK_END);
-                    long osz = ftell(o);
-                    long want = 12288 - live_sz;
-                    fseek(o, osz > want ? osz - want : 0, SEEK_SET);
-                    used = fread(log_buf, 1, (size_t)want, o);
-                    fclose(o);
-                }
-            }
-            f = fopen(filepath, "r");
             if (f) {
                 fseek(f, 0, SEEK_END);
                 long sz = ftell(f);
                 long off = (sz > 12288) ? (sz - 12288) : 0;
                 fseek(f, off, SEEK_SET);
-                used += fread(log_buf + used, 1, sizeof(log_buf) - 1 - used, f);
+                size_t rd = fread(log_buf, 1, sizeof(log_buf) - 1, f);
+                log_buf[rd] = '\0';
                 fclose(f);
             }
-            log_buf[used] = '\0';
         }
 
         cJSON *resp = cJSON_CreateObject();
@@ -321,7 +403,7 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
             fclose(lf);
         }
 
-        char kernel_str[256] = "Linux";
+        char kernel_str[256] = "Linux mips (Atheros AR9344)";
         FILE *kf = fopen("/proc/version", "r");
         if (kf) {
             if (fgets(kernel_str, sizeof(kernel_str), kf)) {
@@ -330,7 +412,7 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
             fclose(kf);
         }
 
-        long total = 0, free_mem = 0, buffers = 0, cached = 0, swap_total = 0, swap_free = 0;
+        long total = 0, free_mem = 0, buffers = 0, cached = 0;
         FILE *mf = fopen("/proc/meminfo", "r");
         if (mf) {
             char line[128];
@@ -340,8 +422,6 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
                 else if (sscanf(line, "MemFree: %ld kB", &val) == 1) free_mem = val;
                 else if (sscanf(line, "Buffers: %ld kB", &val) == 1) buffers = val;
                 else if (sscanf(line, "Cached: %ld kB", &val) == 1) cached = val;
-                else if (sscanf(line, "SwapTotal: %ld kB", &val) == 1) swap_total = val;
-                else if (sscanf(line, "SwapFree: %ld kB", &val) == 1) swap_free = val;
             }
             fclose(mf);
         }
@@ -367,8 +447,15 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
             fclose(nrf);
         }
 
-        char fw_str[128];
-        hub_info_firmware(fw_str, sizeof(fw_str));
+        char fw_str[128] = "4.15.600";
+        FILE *vf = fopen("/etc/version", "r");
+        if (vf) {
+            if (fgets(fw_str, sizeof(fw_str), vf)) {
+                char *nl = strchr(fw_str, '\n'); if (nl) *nl = '\0';
+                nl = strchr(fw_str, '\r'); if (nl) *nl = '\0';
+            }
+            fclose(vf);
+        }
 
         cJSON *st = cJSON_CreateObject();
         cJSON_AddBoolToObject(st, "ok", 1);
@@ -386,17 +473,6 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
         cJSON_AddNumberToObject(st, "mem_total_kb", total);
         cJSON_AddNumberToObject(st, "mem_free_kb", free_mem);
         cJSON_AddNumberToObject(st, "mem_available_kb", avail);
-        /* the zram swap of the Linux 6.18 system (build/kernel6/rc.sh): in use = total - free */
-        int zram_avail = (swap_total > 0 || access("/sys/block/zram0", F_OK) == 0);
-        cJSON_AddBoolToObject(st, "zram_available", zram_avail);
-        cJSON_AddNumberToObject(st, "swap_total_kb", swap_total);
-        cJSON_AddNumberToObject(st, "swap_free_kb", swap_free);
-        if (swap_total > 0) {
-            cJSON_AddNumberToObject(st, "swap_used_kb", (swap_total > swap_free) ? (swap_total - swap_free) : 0);
-        }
-        cJSON_AddNumberToObject(st, "log_level", g_log_level);
-        cJSON_AddStringToObject(st, "log_level_name", hub_log_level_name(g_log_level));
-        cJSON_AddBoolToObject(st, "debug_logging", g_log_level >= LOG_LVL_DEBUG);
         cJSON_AddStringToObject(st, "network_details", net_details);
 
         send_cjson_resp(client_fd, 200, st);
@@ -422,8 +498,13 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
         cJSON_AddNumberToObject(st, "cache_free_kb", (double)cache_free_kb);
         cJSON_AddNumberToObject(st, "cache_used_kb", (double)(cache_total_kb > cache_free_kb ? cache_total_kb - cache_free_kb : 0));
         cJSON_AddNumberToObject(st, "cache_percent_free", cache_total_kb ? (double)(cache_free_kb * 100 / cache_total_kb) : 0);
-        /* true: /cache is on the data file system, the cache_* figures are 0 (total_kb has it) */
-        cJSON_AddBoolToObject(st, "cache_shared", cache_shares_data());
+
+        uint64_t stock_res_kb = get_stock_resources_kb();
+        int stock_saved = stock_res_kb > 0 && stock_resources_saved();
+        cJSON_AddNumberToObject(st, "stock_resources_kb", (double)stock_res_kb);
+        cJSON_AddBoolToObject(st, "stock_resources_saved", stock_saved);
+        cJSON_AddBoolToObject(st, "can_empty_stock_resources",
+                              stock_res_kb > 0 && stock_saved && stock_import_done());
 
         send_cjson_resp(client_fd, 200, st);
         cJSON_Delete(st);
@@ -571,14 +652,6 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
                     close(client_fd);
                     return 1;
                 }
-                if (ota_kernel_incomplete()) {
-                    /* no kernel to boot: the update again (or tools/install_kernel6.py) first */
-                    cJSON_Delete(params);
-                    send_json_error(client_fd, 409, "The last update could not write the kernel: the Hub would not start. "
-                                    "Run the update again first. Reboot blocked.");
-                    close(client_fd);
-                    return 1;
-                }
                 cJSON_Delete(params);
                 cJSON *resp = cJSON_CreateObject();
                 cJSON_AddBoolToObject(resp, "ok", 1);
@@ -588,7 +661,7 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
                 close(client_fd);
 #ifndef TEST_HARNESS
                 sync();
-                system("/data/harmony/bin/safe_reboot.sh 2>/dev/null || (killall -9 hub_rf hub_btstack 2>/dev/null; sync 2>/dev/null; sleep 2; reboot -f) 2>/dev/null &");
+                system("/data/harmony/bin/safe_reboot.sh 2>/dev/null || (killall -9 hub_rf hub_btstack 2>/dev/null; /data/harmony/bin/hub_sync 2>/dev/null; sleep 2; reboot -f) 2>/dev/null &");
 #else
                 printf("[*] reboot (test build, not run)\n"); /* never reboot the test host */
 #endif
@@ -597,26 +670,10 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
                 cJSON *p_conf = cJSON_GetObjectItemCaseSensitive(params, "confirm");
                 if (p_conf && cJSON_IsString(p_conf) && strcmp(p_conf->valuestring, "RESET") == 0) {
                     cJSON_Delete(params);
-                    /* the reset ends in a reboot: with the kernel partition incomplete the Hub would
-                     * not start again */
-                    if (ota_kernel_incomplete()) {
-                        send_json_error(client_fd, 409, "The last update could not write the kernel: the Hub would not start. "
-                                        "Run the update again first. Factory reset blocked.");
-                        close(client_fd);
-                        return 1;
-                    }
                     /* The installers do not put the script here: say so instead of answering
                      * "initiated" for a reset that never runs */
                     if (access("/data/harmony/bin/factory_reset.sh", X_OK) != 0) {
                         send_json_error(client_fd, 500, "Factory reset script not installed on this Hub");
-                        close(client_fd);
-                        return 1;
-                    }
-                    struct utsname uts;
-                    if (uname(&uts) == 0 && atoi(uts.release) >= 5) {
-                        send_json_error(client_fd, 409,
-                                        "Factory reset from the web UI is not supported on Linux 6.18. "
-                                        "Use tools/rollback_kernel6.py over SSH to restore the stock firmware.");
                         close(client_fd);
                         return 1;
                     }
@@ -634,6 +691,67 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
                     close(client_fd);
                     return 1;
                 }
+            } else if (p_act && cJSON_IsString(p_act) && strcmp(p_act->valuestring, "clean_stock_resources") == 0) {
+                /* The delete cannot be undone: same kind of confirmation as factory_reset */
+                cJSON *p_conf = cJSON_GetObjectItemCaseSensitive(params, "confirm");
+                int confirmed = p_conf && cJSON_IsString(p_conf) && strcmp(p_conf->valuestring, "EMPTY") == 0;
+                cJSON_Delete(params);
+                if (!confirmed) {
+                    send_json_error(client_fd, 400, "Confirmation required: send \"confirm\": \"EMPTY\"");
+                    close(client_fd);
+                    return 1;
+                }
+                /* Only after the stock import: the files are its source */
+                if (!stock_import_done()) {
+                    send_json_error(client_fd, 409, "The stock configuration is not imported yet: /data/resources kept");
+                    close(client_fd);
+                    return 1;
+                }
+                struct stat rst;
+                int present = lstat(STOCK_RES_DIR, &rst) == 0;
+                if (!present) {
+                    if (errno != ENOENT) {
+                        send_json_error(client_fd, 500, "/data/resources cannot be read");
+                        close(client_fd);
+                        return 1;
+                    }
+                } else if (!S_ISDIR(rst.st_mode)) {
+                    /* A link would empty its target; the host tools remove only the link */
+                    send_json_error(client_fd, 409, "/data/resources is not a directory: nothing removed");
+                    close(client_fd);
+                    return 1;
+                } else if (get_stock_resources_kb() > 0 && !stock_resources_saved()) {
+                    /* Checked after the link test: the fingerprint walk would follow a link */
+                    send_json_error(client_fd, 409, "No saved copy of the stock files as they are now: run "
+                                                    "tools/backup_hub.py (build/deploy_hub.py runs it) first; "
+                                                    "/data/resources kept");
+                    close(client_fd);
+                    return 1;
+                }
+                uint64_t total_kb = 0, free_before_kb = 0, free_after_kb = 0;
+                get_disk_space_kb(&total_kb, &free_before_kb);
+                /* -1: the directory could not be opened, also an error */
+                int failed = present ? empty_directory_contents(STOCK_RES_DIR) : 0;
+                sync();
+                uint64_t after_kb = get_stock_resources_kb();
+                if (failed != 0 || after_kb > 0) {
+                    send_json_error(client_fd, 500, "Some files in /data/resources could not be removed");
+                    close(client_fd);
+                    return 1;
+                }
+                /* What the flash really got back (compressed), not the files' apparent size */
+                get_disk_space_kb(&total_kb, &free_after_kb);
+                uint64_t freed_kb = free_after_kb > free_before_kb ? free_after_kb - free_before_kb : 0;
+
+                cJSON *resp = cJSON_CreateObject();
+                cJSON_AddBoolToObject(resp, "ok", 1);
+                cJSON_AddNumberToObject(resp, "freed_kb", (double)freed_kb);
+                cJSON_AddNumberToObject(resp, "stock_resources_kb", (double)after_kb);
+                cJSON_AddStringToObject(resp, "message", "Stock resources emptied successfully");
+                send_cjson_resp(client_fd, 200, resp);
+                cJSON_Delete(resp);
+                close(client_fd);
+                return 1;
             } else if (p_act && cJSON_IsString(p_act) && strcmp(p_act->valuestring, "mqtt_publish") == 0) {
                 cJSON *j_top = cJSON_GetObjectItemCaseSensitive(params, "topic");
                 cJSON *j_pay = cJSON_GetObjectItemCaseSensitive(params, "payload");
@@ -768,7 +886,6 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
                     return 1;
                 }
                 if (new_auth_enabled != curr_auth_enabled) http_auth_drop_all_sessions();
-                ota_channel_drop_dev_if_auth_off();
                 cJSON_Delete(params);
 
                 cJSON *resp = cJSON_CreateObject();
@@ -779,60 +896,6 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
                     /* turned on: the accounts and tokens to check, but the admin set here */
                     http_auth_add_switch_check(resp, ulist, ucnt, admin_idx >= 0 ? ulist[admin_idx].username : NULL);
                 }
-                send_cjson_resp(client_fd, 200, resp);
-                cJSON_Delete(resp);
-                close(client_fd);
-                return 1;
-            } else if (p_act && cJSON_IsString(p_act) && (strcmp(p_act->valuestring, "log_level") == 0 || strcmp(p_act->valuestring, "debug_logging") == 0)) {
-                /* A level 0..3 or its name; the old debugLogging flag gives 3 or 1; neither: a read */
-                int new_lvl = -2;
-                cJSON *j_lvl = cJSON_GetObjectItemCaseSensitive(params, "logLevel");
-                if (!j_lvl) j_lvl = cJSON_GetObjectItemCaseSensitive(params, "log_level");
-                if (j_lvl && !cJSON_IsNull(j_lvl)) {
-                    new_lvl = -1;
-                    if (cJSON_IsNumber(j_lvl) && j_lvl->valuedouble == (double)j_lvl->valueint) new_lvl = j_lvl->valueint;
-                    else if (cJSON_IsString(j_lvl)) new_lvl = hub_log_parse_level(j_lvl->valuestring);
-                    if (new_lvl < LOG_LVL_ERROR || new_lvl > LOG_LVL_DEBUG) {
-                        cJSON_Delete(params);
-                        send_json_error(client_fd, 400, "logLevel must be 0 to 3 or error, default, developer, debug");
-                        close(client_fd);
-                        return 1;
-                    }
-                } else {
-                    cJSON *j_dbg = cJSON_GetObjectItemCaseSensitive(params, "debugLogging");
-                    if (!j_dbg) j_dbg = cJSON_GetObjectItemCaseSensitive(params, "debug_logging");
-                    if (j_dbg) {
-                        int on = 0;
-                        if (cJSON_IsBool(j_dbg)) on = cJSON_IsTrue(j_dbg);
-                        else if (cJSON_IsNumber(j_dbg)) on = (j_dbg->valueint != 0);
-                        else if (cJSON_IsString(j_dbg) && j_dbg->valuestring) {
-                            on = (strcmp(j_dbg->valuestring, "1") == 0 || strcasecmp(j_dbg->valuestring, "true") == 0);
-                        }
-                        new_lvl = on ? LOG_LVL_DEBUG : LOG_LVL_DEFAULT;
-                    }
-                }
-                int rf_applied = 0;
-                if (new_lvl >= LOG_LVL_ERROR) {
-                    if (hub_log_save_level(new_lvl) != 0) {
-                        cJSON_Delete(params);
-                        send_json_error(client_fd, 500, "Could not save the log level (flash full?)");
-                        close(client_fd);
-                        return 1;
-                    }
-                    g_log_level = new_lvl;
-                    /* hub_rf takes it at once; it reads the saved level when it starts */
-                    char rf_path[64];
-                    snprintf(rf_path, sizeof(rf_path), "/api/rf/log-level?level=%d", new_lvl);
-                    rf_applied = hub_rf_request("POST", rf_path, NULL) == 200;
-                }
-
-                cJSON_Delete(params);
-                cJSON *resp = cJSON_CreateObject();
-                cJSON_AddBoolToObject(resp, "ok", 1);
-                if (new_lvl >= LOG_LVL_ERROR) cJSON_AddBoolToObject(resp, "rf_applied", rf_applied);
-                cJSON_AddNumberToObject(resp, "log_level", g_log_level);
-                cJSON_AddStringToObject(resp, "log_level_name", hub_log_level_name(g_log_level));
-                cJSON_AddBoolToObject(resp, "debug_logging", g_log_level >= LOG_LVL_DEBUG);
                 send_cjson_resp(client_fd, 200, resp);
                 cJSON_Delete(resp);
                 close(client_fd);
@@ -861,8 +924,6 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
         cJSON_AddStringToObject(resp, "led_mode", s.led_mode[0] ? s.led_mode : HUB_LED_DEFAULT_MODE);
         cJSON_AddBoolToObject(resp, "mdns_enabled", s.mdns_enabled ? 1 : 0);
         cJSON_AddBoolToObject(resp, "legacy_enabled", s.legacy_enabled ? 1 : 0);
-        cJSON_AddStringToObject(resp, "update_repo", s.update_repo);
-        cJSON_AddStringToObject(resp, "update_repo_default", HARMONY_OTA_DEFAULT_URL);
         send_cjson_resp(client_fd, 200, resp);
         cJSON_Delete(resp);
         close(client_fd);
@@ -918,21 +979,6 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
                 if (cJSON_IsBool(item)) s.legacy_enabled = cJSON_IsTrue(item) ? 1 : 0;
                 else if (cJSON_IsNumber(item)) s.legacy_enabled = item->valueint ? 1 : 0;
             }
-            item = cJSON_GetObjectItemCaseSensitive(p, "update_repo");
-            if (item && cJSON_IsString(item) && item->valuestring) {
-                /* empty: back to the default source */
-                char repo[sizeof(s.update_repo)];
-                snprintf(repo, sizeof(repo), "%s", item->valuestring);
-                /* stored without a trailing slash or /bin/mips, as every consumer expects */
-                ota_source_normalize(repo);
-                if (item->valuestring[0] && (!ota_source_url_ok(item->valuestring) || !ota_source_url_ok(repo))) {
-                    cJSON_Delete(p);
-                    send_json_error(client_fd, 400, "Update source must be an http(s):// URL with a host, without spaces or quotes");
-                    close(client_fd);
-                    return 1;
-                }
-                snprintf(s.update_repo, sizeof(s.update_repo), "%s", repo);
-            }
             int save_rc = config_store_save_settings(&s);
             cJSON_Delete(p);
             if (save_rc != 0) {
@@ -951,8 +997,6 @@ int http_api_system_handle(int client_fd, const char *method, const char *clean_
         cJSON_AddStringToObject(resp, "led_mode", s.led_mode[0] ? s.led_mode : HUB_LED_DEFAULT_MODE);
         cJSON_AddBoolToObject(resp, "mdns_enabled", s.mdns_enabled ? 1 : 0);
         cJSON_AddBoolToObject(resp, "legacy_enabled", s.legacy_enabled ? 1 : 0);
-        cJSON_AddStringToObject(resp, "update_repo", s.update_repo);
-        cJSON_AddStringToObject(resp, "update_repo_default", HARMONY_OTA_DEFAULT_URL);
         send_cjson_resp(client_fd, 200, resp);
         cJSON_Delete(resp);
         close(client_fd);

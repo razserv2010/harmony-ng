@@ -1,6 +1,4 @@
 import { HarmonyClient } from '../api.js';
-import { otaSource, setOtaSource, githubReleasesApi, officialSource, officialBetaSource, V3_OTA_URL } from '../update_source.js';
-import { channelKind, channelSelectValue, devInvolved, channelRequest, fillDevBuildSelect, installedBuildText } from '../dev_builds.js';
 import { getSavedHubs, saveHub, deleteHub, getActiveHub, setActiveHubId } from '../storage.js';
 import { RemoteEngine } from '../remote-engine.js';
 import {
@@ -158,8 +156,7 @@ export class HarmonyAppRemotesRf extends HarmonyAppRemotesScreen {
   renderRfSlotCard(st, n) {
       const s = (st.slots && st.slots.find(s => s.slot === n)) || { active: false, address: null, rf_address: null };
       const addr = (s && (s.address || s.rf_address)) || '';
-      const hasValidAddr = Boolean(addr && addr !== 'None' && addr !== '00000000');
-      const active = Boolean(s.active || hasValidAddr || (s.sw_version && s.sw_version !== 'unknown' && s.sw_version !== 'N/A'));
+      const active = Boolean(s.active && addr && addr !== 'None' && addr !== '00000000');
       const isNonLinux = active && (
         s.model === 'smart_control' ||
         s.model === 'companion' ||
@@ -229,26 +226,9 @@ export class HarmonyAppRemotesRf extends HarmonyAppRemotesScreen {
       if (cfgBtn) cfgBtn.style.display = (active && !isNonLinux) ? 'inline-block' : 'none';
       if (refBtn) refBtn.style.display = (active && !isNonLinux) ? 'inline-block' : 'none';
       if (otaWrap) {
-        // the Hub's answer when it gives one (ota_available: newer, or another version when a
-        // development build is on either side); a Hub before it: the browser's comparison
         const latestRemote = this.latestRemoteVersion || '1.3.0';
-        const needsOta = !isNonLinux && active && s.sw_version && s.sw_version !== 'unknown' &&
-          (typeof s.ota_available === 'boolean' ? s.ota_available : this.isVersionOlder(s.sw_version, latestRemote));
-        // a remote older than 2.4.0: no RF update (its installer wants elite_ui), USB once
-        const needsUsb = !isNonLinux && active && s.needs_usb === true;
-        otaWrap.style.display = (needsOta || needsUsb) ? 'block' : 'none';
-        const updBtn = document.getElementById(`rfSlot${n}UpdateBtn`);
-        if (updBtn) updBtn.style.display = needsUsb ? 'none' : '';
-        const otaNote = document.getElementById(`rfSlot${n}OtaStatus`);
-        if (otaNote && needsUsb) {
-          otaNote.textContent = t('remote_needs_usb_update');
-          otaNote.style.display = 'block';
-          otaNote.dataset.needsUsb = '1';
-        } else if (otaNote && otaNote.dataset.needsUsb) {
-          otaNote.textContent = '';
-          otaNote.style.display = 'none';
-          delete otaNote.dataset.needsUsb;
-        }
+        const needsOta = !isNonLinux && active && s.sw_version && s.sw_version !== 'unknown' && this.isVersionOlder(s.sw_version, latestRemote);
+        otaWrap.style.display = needsOta ? 'block' : 'none';
       }
   }
 
@@ -362,13 +342,6 @@ export class HarmonyAppRemotesRf extends HarmonyAppRemotesScreen {
 
       const powerDebug = typeof cfg.power_debug !== 'undefined' ? cfg.power_debug : (typeof cfg.powerDebug !== 'undefined' ? (cfg.powerDebug ? 1 : 0) : 0);
       if (document.getElementById('rfCfgPowerDebug')) document.getElementById('rfCfgPowerDebug').value = String(powerDebug ? 1 : 0);
-
-      const fontSize = ['normal', 'large', 'xlarge'].includes(cfg.fontSize) ? cfg.fontSize
-        : (cfg.font_size === 1 ? 'large' : (cfg.font_size === 2 ? 'xlarge' : 'normal'));
-      if (document.getElementById('rfCfgFontSize')) document.getElementById('rfCfgFontSize').value = fontSize;
-
-      const numpadEnabled = (cfg.numpadEnabled === false || cfg.numpad_enabled === 0) ? '0' : '1';
-      if (document.getElementById('rfCfgNumpadEnabled')) document.getElementById('rfCfgNumpadEnabled').value = numpadEnabled;
     } catch (e) {
       console.warn('Could not fetch existing remote config:', e);
       alert(t('rf_config_load_failed', 'Could not load the remote settings from the Hub (nothing was changed): ') + e.message);
@@ -402,9 +375,6 @@ export class HarmonyAppRemotesRf extends HarmonyAppRemotesScreen {
     const language = document.getElementById('rfCfgLanguage')?.value || 'en';
     const langMap = ['en', 'de', 'fr', 'nl', 'es', 'it'];
     const language_id = langMap.indexOf(language) >= 0 ? langMap.indexOf(language) : 0;
-    const fontSize = document.getElementById('rfCfgFontSize')?.value || 'normal';
-    const font_size = fontSize === 'large' ? 1 : (fontSize === 'xlarge' ? 2 : 0);
-    const numpad_enabled = document.getElementById('rfCfgNumpadEnabled')?.value === '0' ? 0 : 1;
 
     let no_screen = parseInt(document.getElementById('rfCfgNoScreen')?.value || '0', 10);
     if (no_screen === 1) {
@@ -457,10 +427,7 @@ export class HarmonyAppRemotesRf extends HarmonyAppRemotesScreen {
       no_screen: no_screen,
       noScreen: no_screen === 1,
       language: language,
-      language_id: language_id,
-      fontSize: fontSize,
-      font_size: font_size,
-      numpadEnabled: numpad_enabled === 1
+      language_id: language_id
     };
 
     const saveBtn = document.getElementById('rfConfigSaveBtn');
@@ -631,72 +598,49 @@ export class HarmonyAppRemotesRf extends HarmonyAppRemotesScreen {
     }
   }
 
-  /* The Hub version update.sh would install, without "v", or '' when unknown: VERSION of the
-   * update source first (its signed manifest is what gets installed), GitHub releases only when
-   * that cannot be read and the source is a GitHub repo. */
+  /* The Hub version update.sh would install, without "v", or '' when unknown: the ota branch
+   * VERSION first (its signed manifest is what gets installed), GitHub releases only when the
+   * branch cannot be read. */
   async fetchOnlineHubVersion(token = '') {
-    // a development channel or build: the Hub answers (dev_builds.js), the browser reads no branch
-    if (this.devInvolved) {
-      this.onlineNextMajor = '';
-      this.onlineRelease = null;
-      return '';
-    }
     const plain = (v) => (/^\d+(\.\d+)*$/.test(v) ? v : '');
-    const read = async (url) => {
+    const read = async (path) => {
       try {
-        const res = await fetch(`${url}?_=${Date.now()}`, { cache: 'no-cache' });
+        const res = await fetch(`https://raw.githubusercontent.com/iranl/harmony-ng/${path}?_=${Date.now()}`, { cache: 'no-cache' });
         return res.ok ? plain((await res.text()).trim().replace(/^v/, '')) : '';
       } catch (_) { return ''; }
     };
-    // a v4 branch (ota4, ota-beta, and their -time64 branches) has only the plain VERSION
-    // (scripts/publish_ota.py). The official branches are those of the Hub's platform
-    // (update_repo_default): a v4-time64 Hub reads ota4-time64 and ota-beta-time64.
-    const base = otaSource();
-    let src = base;
-    let ver = await read(`${base}/VERSION`);
-    // beta on the official source: the newer of ota-beta (pre-releases and drafts) and ota4
-    // (ota-beta may not exist; a full release goes to ota4 only), as update.sh does. A
-    // pre-release of another major version is never followed: before the first v4 full release
-    // only a v4 one (a v3 pre-release there says 1.14.0 in VERSION).
-    if (this.updateChannel === 'beta' && base === officialSource()) {
-      const betaVer = await read(`${officialBetaSource()}/VERSION`);
+    const branchVersion = async (branch) => (await read(`${branch}/v2/VERSION`)) || (await read(`${branch}/VERSION_V2`));
+    // stable: branch ota. beta: the newer of ota-beta (pre-releases and drafts) and ota (ota-beta
+    // may not exist; a full release goes to ota only), as update.sh does
+    let branch = 'ota';
+    let ver = await branchVersion('ota');
+    if (this.updateChannel === 'beta') {
+      const betaVer = await branchVersion('ota-beta');
+      // a pre-release of another major version (v4 betas) is never followed: v3 has no beta
       const major = (v) => String(v).split('.')[0];
-      if (betaVer && major(betaVer) === major(ver || '4') && (!ver || !this.isVersionOlder(betaVer, ver))) {
-        src = officialBetaSource();
+      if (betaVer && ver && major(betaVer) === major(ver) && !this.isVersionOlder(betaVer, ver)) {
+        branch = 'ota-beta';
         ver = betaVer;
       }
     }
-    // a v3 Hub: the next major version has a branch of its own; the v3 branch names it in VERSION_V4
-    this.onlineNextMajor = await read(`${V3_OTA_URL}/VERSION_V4`);
+    // the next major version (v4) has a branch of its own; the v3 branch names it in VERSION_V4
+    this.onlineNextMajor = await read('ota/VERSION_V4');
     if (ver) {
       // its notice (scripts/publish_ota.py): installed over the air or with the release bundle
       this.onlineRelease = null;
       try {
-        const rel = await fetch(`${src}/release.json?_=${Date.now()}`, { cache: 'no-cache' });
+        const rel = await fetch(`https://raw.githubusercontent.com/iranl/harmony-ng/${branch}/v2/release.json?_=${Date.now()}`, { cache: 'no-cache' });
         if (rel.ok) this.onlineRelease = await rel.json();
       } catch (_) { }
       return ver;
     }
-    const releasesApi = githubReleasesApi(base);
-    if (!releasesApi) return '';
     try {
       const headers = { 'Accept': 'application/vnd.github.v3+json' };
       if (token) headers['Authorization'] = `token ${token}`;
-      const res = await fetch(releasesApi, { headers, cache: 'no-cache' });
+      const res = await fetch('https://api.github.com/repos/iranl/harmony-ng/releases/latest', { headers, cache: 'no-cache' });
       if (res.ok) return String((await res.json()).tag_name || '').trim().replace(/^v/, '');
     } catch (_) { }
     return '';
-  }
-
-  /* A failed kernel step of an update (6.18 Hub, payload/scripts/update.sh): 'incomplete' when the
-   * kernel partition holds no bootable kernel (kernel_incomplete), 'retry' when the kernel was not
-   * written and the same version is offered again (update_available with the installed version),
-   * else ''. Install Update runs that version again. */
-  kernelRetryState(st) {
-    if (st?.kernel_incomplete) return 'incomplete';
-    const clean = (v) => String(v || '').replace(/^v/, '').trim();
-    const local = clean(st?.current_version || st?.version || st?.local_version);
-    return st?.update_available && local && clean(st?.remote_version) === local ? 'retry' : '';
   }
 
   /* The release page when version target is not installed as an online update (another major
@@ -725,131 +669,32 @@ export class HarmonyAppRemotesRf extends HarmonyAppRemotesScreen {
     if (link && url) link.href = url;
   }
 
-  /* The channel select (stable, beta, nightly, dev: the picker of pull request and branch
-   * builds). Development builds need a development key in the firmware and authentication on
-   * (the Hub refuses them otherwise; the options say why). */
   async changeUpdateChannel(select) {
-    const want = ['stable', 'beta', 'nightly', 'dev'].includes(select.value) ? select.value : 'stable';
-    const restore = () => { select.value = this.updateChannelSelect || 'stable'; this.showDevRow(this.updateChannelSelect === 'dev'); };
-    if (want === 'dev') {
-      // nothing changes on the Hub until a build is chosen; the periodic status read keeps the
-      // select on "dev" meanwhile (devPicking)
-      this.devPicking = true;
-      this.showDevRow(true);
-      await this.loadDevBuilds();
-      return;
-    }
-    this.devPicking = false;
-    this.showDevRow(false);
+    const want = select.value === 'beta' ? 'beta' : 'stable';
     if (want === 'beta' && !await showConfirm(t('update_channel_beta_warn'), {
       title: t('update_channel'), okText: t('update_channel_beta'), danger: true
     })) {
-      restore();
+      select.value = this.updateChannel || 'stable';
       return;
     }
-    if (want === 'nightly' && !await showConfirm(t('update_dev_warn'), {
-      title: t('update_channel_nightly'), okText: t('update_channel_nightly'), danger: true
-    })) {
-      restore();
-      return;
-    }
-    await this.setChannel(channelRequest(want), restore);
-  }
-
-  async setChannel(body, restore) {
     try {
-      const res = await this.client.setUpdateChannel(body);
-      this.devPicking = false;
-      this.applyChannelStatus(res);
+      const res = await this.client.setUpdateChannel(want);
+      this.updateChannel = res?.channel === 'beta' ? 'beta' : 'stable';
       this.onlineVersion = '';
       this.onlineRelease = null;
       await this.checkOnlineVersions();
       await this.checkBanners();
     } catch (err) {
-      if (restore) restore();
+      select.value = this.updateChannel || 'stable';
       showToast(err.message, 'error');
     }
   }
 
-  showDevRow(on) {
-    const row = document.getElementById('updateDevRow');
-    if (row) row.style.display = on ? '' : 'none';
-  }
-
-  /* The pull request and branch builds of GET /api/update-dev-builds in the picker; titles are
-   * attacker text: shown as text only (fillDevBuildSelect) */
-  async loadDevBuilds() {
-    const sel = document.getElementById('updateDevBuild');
-    const notice = document.getElementById('updateDevNotice');
-    if (!sel) return;
-    try {
-      const res = await this.client.getDevBuilds();
-      const n = fillDevBuildSelect(sel, res?.builds || [], tf, this.updateChannelValue || '');
-      if (notice) {
-        notice.textContent = n ? '' : t('update_dev_none');
-        notice.style.display = n ? 'none' : '';
-      }
-    } catch (err) {
-      while (sel.firstChild) sel.removeChild(sel.firstChild);
-      if (notice) {
-        notice.textContent = tf('update_dev_list_failed', { error: err.message });
-        notice.style.display = '';
-      }
-    }
-  }
-
-  async chooseDevBuild() {
-    const sel = document.getElementById('updateDevBuild');
-    const body = channelRequest(sel?.value);
-    if (!body) return;
-    if (!await showConfirm(t('update_dev_warn'), { title: t('update_channel_dev'), okText: t('update_dev_choose'), danger: true })) return;
-    await this.setChannel(body, null);
-  }
-
-  /* The channel fields of update-status (or of the channel route's reply): the select, the
-   * options a firmware without a development key or with authentication off cannot use, the
-   * installed build, and whether the Hub answers "is there an update" (devInvolved) */
-  applyChannelStatus(st) {
-    if (!st || !st.channel) return;
-    this.updateChannel = channelKind(st);
-    this.updateChannelSelect = channelSelectValue(st);
-    this.updateChannelValue = st.channel_value || this.updateChannel;
-    if ('dev_channel_available' in st) this.devChannelInfo = st;
-    if ('current_version' in st || 'build' in st) this.devInvolved = devInvolved(st);
-    else this.devInvolved = this.devInvolved || devInvolved(st);
-    const sel = document.getElementById('updateChannel');
-    const info = this.devChannelInfo || {};
-    if (sel) {
-      for (const o of sel.options) {
-        if (o.value !== 'nightly' && o.value !== 'dev') continue;
-        const selected = this.updateChannelSelect === o.value;
-        o.style.display = info.dev_channel_available || selected ? '' : 'none';
-        o.disabled = !info.dev_channel_allowed && !selected;
-      }
-      if (document.activeElement !== sel && !this.devPicking) sel.value = this.updateChannelSelect;
-    }
-    const notice = document.getElementById('updateDevNotice');
-    if (notice && info.dev_channel_available && !info.dev_channel_allowed) {
-      notice.textContent = info.dev_channel_refusal || '';
-      notice.style.display = '';
-    }
-    if (this.updateChannelSelect === 'dev') this.showDevRow(true);
-    const bi = document.getElementById('updateBuildInfo');
-    if (bi && st.build) {
-      const text = installedBuildText(st.build, tf);
-      bi.textContent = text;
-      bi.style.display = text ? '' : 'none';
-    }
-  }
-
   async checkOnlineVersions() {
-    const st = await this.client.getSettings().catch(() => null);
-    // '': a Hub without update_repo_default (v3) resets the branch kept from another Hub
-    if (st) setOtaSource(st.update_repo, st.update_repo_default || '');
     // the channel decides the branch: at page load checkBanners has not read it yet
     if (!this.updateChannel) {
-      const us = await this.client.getUpdateStatus().catch(() => null);
-      this.applyChannelStatus(us);
+      const st = await this.client.getUpdateStatus().catch(() => null);
+      if (st?.channel) this.updateChannel = st.channel === 'beta' ? 'beta' : 'stable';
     }
     const ver = await this.fetchOnlineHubVersion();
     if (ver) {
@@ -887,27 +732,24 @@ export class HarmonyAppRemotesRf extends HarmonyAppRemotesScreen {
         this.hideUpdatingOverlay();
       }
 
-      this.applyChannelStatus(updateStat);
+      if (updateStat?.channel) {
+        this.updateChannel = updateStat.channel === 'beta' ? 'beta' : 'stable';
+        const sel = document.getElementById('updateChannel');
+        if (sel && document.activeElement !== sel) sel.value = this.updateChannel;
+      }
 
       // the beta channel starts with v4: v3 Hubs get no select (the Hub ignores v4 betas anyway)
       const chRow = document.getElementById('updateChannelRow');
       const curVer = updateStat?.current_version || updateStat?.version || '';
-      if (chRow && curVer) chRow.style.display = parseInt(String(curVer).replace(/^v/, ''), 10) >= 4 || this.updateChannel !== 'stable' ? '' : 'none';
+      if (chRow && curVer) chRow.style.display = parseInt(String(curVer).replace(/^v/, ''), 10) >= 4 || this.updateChannel === 'beta' ? '' : 'none';
 
       // 1. Hub software update available
       const hubBanner = document.getElementById('hubUpdateBanner');
       if (hubBanner) {
         const localVer = updateStat?.current_version || updateStat?.version || '';
-        // the official source: the browser reads the branch, but only update.sh follows a v4 Hub
-        // across to v4-time64 (VERSION_TIME64): an update the Hub found itself counts when newer
-        const hubFound = otaSource() === officialSource() && updateStat?.update_available
-          ? String(updateStat?.remote_version || '').replace(/^v/, '') : '';
-        const browserVer = this.onlineVersion || updateStat?.remote_version || '';
-        const targetRemote = hubFound && (!browserVer || this.isVersionOlder(browserVer, hubFound)) ? hubFound : browserVer;
-        // a development channel or build: the Hub's answer (a way back is a lower version)
+        const targetRemote = this.onlineVersion || updateStat?.remote_version || '';
         const hasOnlineUpdate = Boolean(targetRemote && localVer && this.isVersionOlder(localVer, targetRemote));
-        const isUpdateAvail = this.devInvolved ? Boolean(updateStat?.update_available)
-          : Boolean(hasOnlineUpdate || (updateStat?.update_available && (!targetRemote || (localVer && this.isVersionOlder(localVer, targetRemote)))));
+        const isUpdateAvail = Boolean(hasOnlineUpdate || (updateStat?.update_available && (!targetRemote || (localVer && this.isVersionOlder(localVer, targetRemote)))));
         // no update of this major version: the next major one (v4, VERSION_V4), release bundle only
         const nextMajor = this.onlineNextMajor || updateStat?.next_major_version || '';
         const majorOf = (v) => String(v).replace(/^v/, '').split('.')[0];
@@ -921,21 +763,7 @@ export class HarmonyAppRemotesRf extends HarmonyAppRemotesScreen {
         const dismissBtn = document.getElementById('btnHubUpdateDismiss');
         if (dismissBtn) dismissBtn.style.display = showNext ? '' : 'none';
         this.bannerNextMajor = showNext ? nextMajor : '';
-        const kernelState = this.kernelRetryState(updateStat);
-        if (kernelState && !updateStat?.updating) {
-          // the update did not write the kernel: the same version again (no release page)
-          hubBanner.style.display = 'flex';
-          this.bannerReleaseUrl = '';
-          this.bannerNextMajor = '';
-          if (dismissBtn) dismissBtn.style.display = 'none';
-          const title = document.getElementById('hubUpdateTitle');
-          const desc = document.getElementById('hubUpdateDesc');
-          const btn = document.getElementById('btnHubUpdateBanner');
-          if (title) title.textContent = t('hub_kernel_update_title');
-          if (desc) desc.textContent = t(kernelState === 'incomplete' ? 'hub_kernel_incomplete_desc' : 'hub_kernel_retry_desc');
-          if (btn) btn.textContent = t('update_hub_btn');
-          this.showBundleNotice('', '');
-        } else if ((isUpdateAvail || showNextBanner) && !updateStat?.updating) {
+        if ((isUpdateAvail || showNextBanner) && !updateStat?.updating) {
           hubBanner.style.display = 'flex';
           const title = document.getElementById('hubUpdateTitle');
           const desc = document.getElementById('hubUpdateDesc');

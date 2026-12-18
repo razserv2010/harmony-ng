@@ -44,6 +44,28 @@ static void sanitize_ascii(char *str, size_t max_len) {
     str[max_len - 1] = '\0';
 }
 
+/* Display strings travel as UTF-8 bytes. Keep high bytes intact, including
+ * a partial codepoint awaiting a NAME_TAIL_CHUNK. IDs remain ASCII-only. */
+static void sanitize_display(char *str, size_t size) {
+    if (!str || !size) return;
+    str[size - 1] = '\0';
+    for (size_t i = 0; str[i]; ++i)
+        if ((unsigned char)str[i] < 0x20 || (unsigned char)str[i] == 0x7f) str[i] = ' ';
+}
+
+/* Button labels have no tail packet: discard a truncated final codepoint. */
+static void finish_display_label(char *str, size_t size) {
+    sanitize_display(str, size);
+    size_t len = strlen(str), i = 0;
+    while (i < len) {
+        unsigned char c = (unsigned char)str[i];
+        size_t n = c < 0x80 ? 1 : (c >= 0xc2 && c <= 0xdf ? 2 :
+                   (c >= 0xe0 && c <= 0xef ? 3 : (c >= 0xf0 && c <= 0xf4 ? 4 : 1)));
+        if (i + n > len) { str[i] = '\0'; break; }
+        i += n;
+    }
+}
+
 /* Streamed config push (RF_CAP_STREAM_PUSH), set up by CONFIG_END clear: frames carry
  * RF_FLAG_STREAM and their index mod 16 in f->seq. One is handled only when it is the next in
  * order (go-back-N: the Hub resends from the first missing one); an ACK request is answered
@@ -140,12 +162,6 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
                 if (f->payload[24] == RF_ACT_SYNC_STARTING || f->payload[24] == RF_ACT_SYNC_QUERY_SWITCHING) break; /* not running yet */
                 strncpy(g_active_activity_id, act_id, sizeof(g_active_activity_id) - 1);
                 strncpy(g_active_activity_name, act_name, sizeof(g_active_activity_name) - 1);
-                /* The pad, the favourites grid or the gesture screen of another activity (or of none)
-                   is not left up under the sync screen: its keys would act in the reported activity,
-                   and later reports of it return early */
-                if ((g_current_view == VIEW_NUMPAD && !numpad_is_for(act_id)) ||
-                    (g_current_view == VIEW_FAVORITES && !favorites_is_for(act_id)) ||
-                    (g_current_view == VIEW_GESTURES && !gestures_is_for(act_id))) remote_follow_hub_activity(act_id);
                 break;
             }
 
@@ -263,7 +279,6 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
                 g_rf_dev_cmd_count = 0;
                 g_rf_button_count = 0;
                 g_rf_step_count = 0;
-                g_confirm_key_count = 0;
                 init_act_triggers();
                 pthread_mutex_unlock(&g_sync_lock);
                 g_screen_dirty = true;
@@ -341,10 +356,9 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
                     g_rf_activities[idx].name[sizeof(g_rf_activities[0].name) - 1] = '\0';
                 }
                 sanitize_ascii(g_rf_activities[idx].id, sizeof(g_rf_activities[idx].id));
-                sanitize_ascii(g_rf_activities[idx].name, sizeof(g_rf_activities[idx].name));
+                sanitize_display(g_rf_activities[idx].name, sizeof(g_rf_activities[idx].name));
                 g_rf_activities[idx].icon_id = icon_id;
                 g_rf_activities[idx].dev_count = 0; /* RF_MSG_ACT_DEVICES_CHUNK follows on Hubs that send it */
-                g_rf_activities[idx].ui_flags = 0;
                 map_icon_type_to_str(itype, g_rf_activities[idx].name, g_rf_activities[idx].icon, sizeof(g_rf_activities[idx].icon));
                 if (idx >= g_rf_activity_count) g_rf_activity_count = idx + 1;
                 printf("[*] Activity chunk %d: %s (%s, icon=%s, icon_id=0x%04X)\n", idx, g_rf_activities[idx].name, g_rf_activities[idx].id, g_rf_activities[idx].icon, icon_id);
@@ -379,7 +393,7 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
                     g_rf_devices[idx].name[sizeof(g_rf_devices[0].name) - 1] = '\0';
                 }
                 sanitize_ascii(g_rf_devices[idx].id, sizeof(g_rf_devices[idx].id));
-                sanitize_ascii(g_rf_devices[idx].name, sizeof(g_rf_devices[idx].name));
+                sanitize_display(g_rf_devices[idx].name, sizeof(g_rf_devices[idx].name));
                 g_rf_devices[idx].icon_id = icon_id;
                 map_icon_type_to_str(itype, g_rf_devices[idx].name, g_rf_devices[idx].icon, sizeof(g_rf_devices[idx].icon));
                 if (idx >= g_rf_device_count) g_rf_device_count = idx + 1;
@@ -393,18 +407,16 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
         }
 
         case RF_MSG_ACT_DEVICES_CHUNK: {
-            /* [0] activity index, [1] activity total, [2] bit 7=append, bits 0..6=device count, [3..24] device indexes */
+            /* [0] activity index, [1] activity total, [2] device count, [3..24] device indexes */
             sync_touch_chunk();
             uint8_t idx = f->payload[0];
             if (idx < MAX_RF_ACTIVITIES) {
-                int append = (f->payload[2] & 0x80) != 0;
-                int n = f->payload[2] & 0x7F;
+                int n = f->payload[2];
+                if (n > MAX_RF_DEVICES) n = MAX_RF_DEVICES;
                 if (n > 22) n = 22;
-                if (!append) g_rf_activities[idx].dev_count = 0;
-                for (int i = 0; i < n && g_rf_activities[idx].dev_count < MAX_RF_DEVICES; i++) {
-                    if (f->payload[3 + i] < MAX_RF_DEVICES) {
-                        g_rf_activities[idx].devs[g_rf_activities[idx].dev_count++] = f->payload[3 + i];
-                    }
+                g_rf_activities[idx].dev_count = 0;
+                for (int i = 0; i < n; i++) {
+                    if (f->payload[3 + i] < MAX_RF_DEVICES) g_rf_activities[idx].devs[g_rf_activities[idx].dev_count++] = f->payload[3 + i];
                 }
             }
             rf_frame_t ack;
@@ -414,16 +426,11 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
         }
 
         case RF_MSG_BUTTON_ICON: {
-            /* [0] index in the button list, [1..2] icon id (little endian), [3] layout/confirm flags */
+            /* [0] index in the button list, [1..2] icon id (little endian), see rf_proto.h */
             sync_touch_chunk();
             uint8_t idx = f->payload[0];
             if (idx < MAX_RF_BUTTONS) {
-                uint16_t icid = (uint16_t)(f->payload[1] | (f->payload[2] << 8));
-                if (icid) g_rf_buttons[idx].icon_id = icid;
-                uint8_t bf = f->payload[3];
-                g_rf_buttons[idx].width = bf & RF_BTN_WIDTH_MASK;
-                g_rf_buttons[idx].icon_only = (bf & RF_BTN_FLAG_ICON_ONLY) ? 1 : 0;
-                g_rf_buttons[idx].confirm = (bf & RF_BTN_FLAG_CONFIRM) ? 1 : 0;
+                g_rf_buttons[idx].icon_id = (uint16_t)(f->payload[1] | (f->payload[2] << 8));
             }
             rf_frame_t ack;
             rf_build_ack(&ack, g_remote_slot, f->seq, 0x00);
@@ -443,6 +450,13 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
                 name = g_rf_devices[f->payload[1]].name;
                 size = sizeof(g_rf_devices[0].name);
             }
+            if (f->payload[0] == 2 && f->payload[1] < g_rf_button_count &&
+                g_rf_buttons[f->payload[1]].context_type == 1) {
+                name = g_rf_buttons[f->payload[1]].label;
+                size = sizeof(g_rf_buttons[0].label);
+                /* Never concatenate out-of-order label fragments into corrupt text. */
+                if (f->payload[2] > strlen(name)) name = NULL;
+            }
             if (name) {
                 size_t off = f->payload[2];
                 size_t len = strlen(name);
@@ -452,7 +466,7 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
                     if (n > 22) n = 22;
                     memcpy(name + off, &f->payload[3], n);
                     name[off + n] = '\0';
-                    sanitize_ascii(name, size);
+                    sanitize_display(name, size);
                 }
             }
             rf_frame_t ack;
@@ -468,7 +482,10 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
             char cname[23] = {0};
             memcpy(cname, &f->payload[3], 22);
             if (f->payload[0] < MAX_RF_DEVICES && cname[0]) {
-                sanitize_ascii(cname, sizeof(cname));
+                /* Keep the exact command prefix, including UTF-8 bytes: the Hub
+                 * checks its first 20 bytes when DEVICE_CMD_INDEX is received.
+                 * A separate display copy drops an incomplete final codepoint. */
+                sanitize_display(cname, sizeof(cname));
                 store_rf_dev_cmd(f->payload[0], f->payload[1], cname);
             }
             rf_frame_t ack;
@@ -487,13 +504,10 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
                 memcpy(g_rf_buttons[idx].label, &f->payload[12], 12);
                 g_rf_buttons[idx].label[12] = '\0';
                 sanitize_ascii(g_rf_buttons[idx].context_id, sizeof(g_rf_buttons[idx].context_id));
-                sanitize_ascii(g_rf_buttons[idx].label, sizeof(g_rf_buttons[idx].label));
+                finish_display_label(g_rf_buttons[idx].label, sizeof(g_rf_buttons[idx].label));
                 g_rf_buttons[idx].btn_index = f->payload[1];
                 g_rf_buttons[idx].action_type = f->payload[24];
                 g_rf_buttons[idx].icon_id = 0; /* its RF_MSG_BUTTON_ICON, if any, comes next */
-                g_rf_buttons[idx].width = RF_BTN_WIDTH_FULL;
-                g_rf_buttons[idx].icon_only = 0;
-                g_rf_buttons[idx].confirm = 0;
                 if (idx >= g_rf_button_count) g_rf_button_count = idx + 1;
 
                 add_act_trigger(&g_rf_buttons[idx]);
@@ -502,56 +516,6 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
             rf_build_ack(&ack, g_remote_slot, f->seq, 0x00);
             rf_send_frame(&ack);
             g_screen_dirty = true;
-            break;
-        }
-
-        case RF_MSG_ACT_FLAGS: {
-            sync_touch_chunk();
-            char ctx[13] = {0};
-            memcpy(ctx, f->payload, 12);
-            sanitize_ascii(ctx, sizeof(ctx));
-            for (int i = 0; i < g_rf_activity_count; i++) {
-                if (strcmp(g_rf_activities[i].id, ctx) == 0) {
-                    g_rf_activities[i].ui_flags = f->payload[12];
-                    break;
-                }
-            }
-            rf_frame_t ack;
-            rf_build_ack(&ack, g_remote_slot, f->seq, 0x00);
-            rf_send_frame(&ack);
-            g_screen_dirty = true;
-            break;
-        }
-
-        case RF_MSG_CONFIRM_KEY: {
-            sync_touch_chunk();
-            uint8_t cnt = f->payload[0];
-            if (cnt > 2) cnt = 2;
-            for (int k = 0; k < cnt; k++) {
-                int off = 1 + k * 12;
-                char ctx[13] = {0};
-                memcpy(ctx, &f->payload[off], 9);
-                sanitize_ascii(ctx, sizeof(ctx));
-                bool ck_off = (f->payload[off + 9] & RF_CONFIRM_KEY_OFF) != 0;
-                uint16_t code = (uint16_t)(f->payload[off + 10] | (f->payload[off + 11] << 8));
-                if (!code || !ctx[0]) continue;
-                bool dup = false;
-                for (int i = 0; i < g_confirm_key_count; i++) {
-                    if (g_confirm_keys[i].code == code && strcmp(g_confirm_keys[i].ctx, ctx) == 0) {
-                        dup = true;
-                        break;
-                    }
-                }
-                if (!dup && g_confirm_key_count < MAX_CONFIRM_KEYS) {
-                    copy_str(g_confirm_keys[g_confirm_key_count].ctx, sizeof(g_confirm_keys[0].ctx), ctx);
-                    g_confirm_keys[g_confirm_key_count].code = code;
-                    g_confirm_keys[g_confirm_key_count].off = ck_off;
-                    g_confirm_key_count++;
-                }
-            }
-            rf_frame_t ack;
-            rf_build_ack(&ack, g_remote_slot, f->seq, 0x00);
-            rf_send_frame(&ack);
             break;
         }
 
@@ -609,9 +573,7 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
             else if (f->payload[18] == 2) g_cap_buttons_enabled = false;
             if (f->payload[19] == 1) g_power_debug = true;
             else if (f->payload[19] == 2) g_power_debug = false;
-            if (f->payload[20] < REMOTE_LANG_COUNT) {
-                g_language = (remote_lang_t)f->payload[20];
-            }
+            g_language = remote_lang_from_hub(f->payload[20], g_language);
             if (rf_theme_name(f->payload[21])) apply_theme(rf_theme_name(f->payload[21]));
             g_physical_nav_enabled = (f->payload[23] != 0);
             if (g_physical_nav_enabled) {
@@ -623,16 +585,6 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
                 g_selected_activity = 0;
                 home_select_running();
             }
-            /* an older Hub sends 0 here: the remote's own Font Size and Number Pad stay */
-            bool ui_opts = (f->payload[24] & RF_SET_UI_OPTS_VALID) != 0;
-            int new_font = f->payload[24] & RF_SET_FONT_MASK;
-            if (ui_opts && new_font <= RF_FONT_XLARGE && new_font != g_font_size) {
-                g_font_size = new_font;
-                pthread_mutex_lock(&g_render_mutex); /* frees the scaled fonts the renderer may draw with */
-                theme_apply_font_size(g_font_size);
-                pthread_mutex_unlock(&g_render_mutex);
-            }
-            if (ui_opts) g_numpad_enabled = (f->payload[24] & RF_SET_NUMPAD_DISABLED) == 0;
 
             if (g_no_screen_mode) {
                 set_backlight_level(0);
@@ -808,16 +760,6 @@ static void handle_hub_frame_body(const rf_frame_t *f) {
             break;
         }
 
-        case RF_MSG_SLEEP_STATUS: {
-            ui_sleep_on_status(f);
-            if (f->flags & RF_FLAG_ACK_REQ) {
-                rf_frame_t ack;
-                rf_build_ack(&ack, g_remote_slot, f->seq, 0x00);
-                rf_send_frame(&ack);
-            }
-            break;
-        }
-
         case RF_MSG_HELP_STATUS: {
             ui_help_on_status(f);
             if (f->flags & RF_FLAG_ACK_REQ) {
@@ -879,52 +821,6 @@ void rf_handle_pairing_event(const uint8_t pkt[7]) {
     render_screen();
 }
 
-void rf_handle_link_status(const uint8_t pkt[7]) {
-    uint16_t wpid = (uint16_t)pkt[5] | ((uint16_t)pkt[6] << 8);
-    /* Unpaired/empty slots (e.g. 0x0000 on Harmony Touch) can emit status 0x00 without a Hub peer */
-    bool cc2544_lost = (pkt[4] & 0x40) != 0 || wpid == 0;
-    link_note_status(!cc2544_lost, get_monotonic_ms());
-    static uint64_t s_last_link_ok_ms = 0;
-    if (!cc2544_lost) {
-        s_last_link_ok_ms = get_monotonic_ms();
-        if (!g_rf_link_connected) {
-            g_rf_link_connected = true;
-            g_screen_dirty = true;
-        }
-        if (g_pairing_state == 1) {
-            g_pairing_state = 2;
-            if (g_current_view == VIEW_PAIRING) {
-                if (has_configured_activities()) {
-                    g_current_view = VIEW_ACTIVITIES;
-                } else {
-                    open_device_browser();
-                }
-                render_screen();
-            }
-        } else if (g_pairing_state == 0) {
-            g_pairing_state = 2;
-        }
-        if (g_activity_count <= 1 && !g_has_hub_config && !sync_backoff_active(get_monotonic_ms())) {
-            rf_send_full_sync_request();
-            render_screen();
-        }
-    } else if (g_screen_on) {
-        if (get_monotonic_ms() - s_last_link_ok_ms > 6000) {
-            if (g_rf_link_connected) {
-                g_rf_link_connected = false;
-                g_screen_dirty = true;
-            }
-        }
-    }
-    static bool s_prev_cc2544_lost = true;
-    if (cc2544_lost != s_prev_cc2544_lost || g_log_level >= LOG_LEVEL_DEBUG) {
-        s_prev_cc2544_lost = cc2544_lost;
-        printf("[*] Remote RF CC2544 Link Status: %s (byte4=0x%02X byte5=0x%02X byte6=0x%02X, connected=%d)\n",
-               cc2544_lost ? "LOST" : "ESTABLISHED", pkt[4], pkt[5], pkt[6], g_rf_link_connected);
-        fflush(stdout);
-    }
-}
-
 void *rf_rx_worker(void *arg) {
     (void)arg;
     uint8_t pkt[64];
@@ -938,8 +834,47 @@ void *rf_rx_worker(void *arg) {
         }
 
         if (n == 7 && pkt[0] == 0x10 && pkt[2] == 0x41) {
-            rf_handle_link_status(pkt);
-            continue;
+            bool cc2544_lost = (pkt[4] & 0x40) != 0;
+            link_note_status(!cc2544_lost, get_monotonic_ms());
+            static uint64_t s_last_link_ok_ms = 0;
+            if (!cc2544_lost) {
+                s_last_link_ok_ms = get_monotonic_ms();
+                if (!g_rf_link_connected) {
+                    g_rf_link_connected = true;
+                    g_screen_dirty = true;
+                }
+                if (g_pairing_state == 1) {
+                    g_pairing_state = 2;
+                    if (g_current_view == VIEW_PAIRING) {
+                        if (has_configured_activities()) {
+                            g_current_view = VIEW_ACTIVITIES;
+                        } else {
+                            open_device_browser();
+                        }
+                        render_screen();
+                    }
+                } else if (g_pairing_state == 0) {
+                    g_pairing_state = 2;
+                }
+                if (g_activity_count <= 1 && !g_has_hub_config && !sync_backoff_active(get_monotonic_ms())) {
+                    rf_send_full_sync_request();
+                    render_screen();
+                }
+            } else if (g_screen_on) {
+                if (get_monotonic_ms() - s_last_link_ok_ms > 6000) {
+                    if (g_rf_link_connected) {
+                        g_rf_link_connected = false;
+                        g_screen_dirty = true;
+                    }
+                }
+            }
+            static bool s_prev_cc2544_lost = true;
+            if (cc2544_lost != s_prev_cc2544_lost || g_log_level >= LOG_LEVEL_DEBUG) {
+                s_prev_cc2544_lost = cc2544_lost;
+                printf("[*] Remote RF CC2544 Link Status: %s (byte4=0x%02X byte5=0x%02X byte6=0x%02X, connected=%d)\n",
+                       cc2544_lost ? "LOST" : "ESTABLISHED", pkt[4], pkt[5], pkt[6], g_rf_link_connected);
+                fflush(stdout);
+            }
         }
 
         /* Pipe Device Info replies (11 FF 83 B5 <pipe> <data...>) */

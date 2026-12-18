@@ -18,10 +18,6 @@ static const char *const k_type_names[HUB_EV_COUNT] = {
     "mqtt_status",
     "ir_received",
     "ir_capture",
-    "update_state",
-    "sleep_timer",
-    "ha_bridge",
-    "device_state",
 };
 
 typedef struct {

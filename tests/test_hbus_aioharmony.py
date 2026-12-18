@@ -11,26 +11,19 @@ import asyncio
 import json
 import os
 import sys
-import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from hub_harness import HubHarness, SAMPLE_CONFIG  # noqa: E402
 
-HAVE_AIOHARMONY = False
 try:
     import aioharmony.const
     import aioharmony.harmonyclient
     import aioharmony.hubconnector_websocket
     from aioharmony.harmonyapi import HarmonyAPI
     from aioharmony.const import ClientCallbackType, SendCommandDevice
-    HAVE_AIOHARMONY = True
 except ImportError:
-    pass
-
-
-def setUpModule():
-    if not HAVE_AIOHARMONY:
-        raise unittest.SkipTest("aioharmony not installed")
+    print("[-] aioharmony not installed: test skipped")
+    sys.exit(0)
 
 PORT = 8996
 LEGACY_PORT = 18091
@@ -132,12 +125,9 @@ async def scenarios(hub, client, calls):
     print("[-] start_activity(10)")
     started, msg = await asyncio.wait_for(client.start_activity(10), 30)
     check(started is True, "start_activity returns True (startActivity 200 received)", str(msg))
-    check(await wait_for(calls.starting, lambda a: aid(a) == 10), "new_activity_starting callback (10)", str(calls.starting))
-    # start_activity() returns on the 200 reply; the client sets current_activity from the
-    # startActivityFinished notification the shim sends right after it (another frame): read it
-    # once that notification was handled
-    check(await wait_for(calls.new, lambda a: aid(a) == 10), "new_activity callback (10) from startActivityFinished", str(calls.new))
     check(client.current_activity == (10, "Watch TV"), "current activity after the start", str(client.current_activity))
+    check(await wait_for(calls.starting, lambda a: aid(a) == 10), "new_activity_starting callback (10)", str(calls.starting))
+    check(await wait_for(calls.new, lambda a: aid(a) == 10), "new_activity callback (10) from startActivityFinished", str(calls.new))
 
     print("[-] send_commands, change_channel, sync")
     errors = await asyncio.wait_for(client.send_commands([SendCommandDevice(device=1, command="VolumeUp", delay=0)]), 10)
@@ -159,8 +149,8 @@ async def scenarios(hub, client, calls):
     print("[-] power_off")
     ok = await asyncio.wait_for(client.power_off(), 30)
     check(ok is True, "power_off returns True")
-    check(await wait_for(calls.new, lambda a: aid(a) == -1), "new_activity callback (-1)")   # as for the start
     check(client.current_activity == (-1, "PowerOff"), "current activity PowerOff after power_off", str(client.current_activity))
+    check(await wait_for(calls.new, lambda a: aid(a) == -1), "new_activity callback (-1)")
 
 
 
@@ -177,15 +167,5 @@ def main():
     return 1 if failed else 0
 
 
-class TestHbusAioharmony(unittest.TestCase):
-    def test_aioharmony(self):
-        if not HAVE_AIOHARMONY:
-            raise unittest.SkipTest("aioharmony not installed")
-        self.assertEqual(main(), 0)
-
-
 if __name__ == "__main__":
-    if not HAVE_AIOHARMONY:
-        print("[-] aioharmony not installed: test skipped")
-        sys.exit(0)
     sys.exit(main())

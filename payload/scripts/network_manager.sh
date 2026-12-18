@@ -56,33 +56,7 @@ usbwifi_requests() {
   sed -n 's/^requests=\([0-9][0-9]*\)$/\1/p' "$USBWIFI_STATE" 2>/dev/null | sed -n 1p
 }
 
-# Linux 6.18: the ChipIdea controller's device side (build/kernel6/usb_gadget.sh); its state is
-# "configured" once a computer set the device up
-UDC_STATE=/sys/class/udc/ci_hdrc.0/state
-USB_GADGET_SH=/usr/lib/kernel6/usb_gadget.sh
-[ -f "$USB_GADGET_SH" ] || USB_GADGET_SH=/cache/kernel6/usb_gadget.sh
-
-# Linux 6.18: a USB Wi-Fi adapter plugged in at boot is the Hub's Wi-Fi (build/kernel6/rc.sh
-# writes its driver here): the port stays in host mode for the boot, never back to a USB device
-WIFI_ADAPTER_FILE=/tmp/harmony_wifi_adapter
-
 usb_computer_attached() {
-  [ -s "$WIFI_ADAPTER_FILE" ] && return 1
-  if [ -e "$UDC_STATE" ]; then
-    _wait=0
-    while [ "$_wait" -lt "$USB_PC_WAIT_IRQ" ]; do
-      case "$(cat "$UDC_STATE" 2>/dev/null)" in
-        configured|addressed) return 0 ;;
-      esac
-      _req=$(usbwifi_requests)
-      [ -n "$_req" ] && [ "$_req" -ge 1 ] 2>/dev/null && return 0
-      # nothing on the cable after the short wait: no computer
-      [ "$_wait" -ge "$USB_PC_WAIT" ] && [ "$(cat "$UDC_STATE" 2>/dev/null)" = "not attached" ] && return 1
-      sleep 1
-      _wait=$(expr "$_wait" + 1)
-    done
-    return 1
-  fi
   # no device controller driver: the port is already a host (or not a USB device at all)
   [ -e "$UDC_PROC" ] || return 1
   _wait=0
@@ -104,13 +78,7 @@ usb_computer_attached() {
 }
 
 set_usb_port_mode() {
-  _mode="$1"
-  [ -s "$WIFI_ADAPTER_FILE" ] && _mode=host
-  [ "$(cat "$USB_MODE_FILE" 2>/dev/null)" = "none" ] && [ "$_mode" = "device" ] && return 0
-  echo "$_mode" > "$USB_MODE_FILE" 2>/dev/null || true
-  if [ "$_mode" = "host" ] || [ "$_mode" = "none" ]; then
-    killall -9 hub_usbwifi 2>/dev/null || true
-  fi
+  echo "$1" > "$USB_MODE_FILE" 2>/dev/null || true
 }
 
 # Load configuration with safe defaults
@@ -123,92 +91,26 @@ ETH_GATEWAY=""
 ETH_DNS=""
 USB_WIFI_SETUP=1
 
-is_pro_2400() {
-  [ -e /usr/bin/network_switch.sh ] && return 0
-  [ -d /sys/class/net/ethsw ] && return 0
-  _skin=$(cat /data/harmony/skin 2>/dev/null)
-  if [ -z "$_skin" ]; then
-    for _hu in /data/harmony/bin/hub_util /usr/lib/kernel6/bin/hub_util; do
-      [ -x "$_hu" ] && _skin=$("$_hu" mfg skin 2>/dev/null) && [ -n "$_skin" ] && break
-    done
-  fi
-  [ "$_skin" = "115" ]
-}
-
-effective_netmask() {
-  if [ -n "$ETH_NETMASK" ]; then
-    echo "$ETH_NETMASK"
-    return 0
-  fi
-  for _mf in "/tmp/udhcpc.${1}.mask" /tmp/udhcpc.eth1.mask /tmp/udhcpc.ath0.mask; do
-    if [ -s "$_mf" ]; then
-      cat "$_mf"
-      return 0
-    fi
-  done
-  _ifm=$(ifconfig "$1" 2>/dev/null | sed -n 's/.*Mask:\([0-9.]*\).*/\1/p' | sed -n 1p)
-  if [ -n "$_ifm" ]; then
-    echo "$_ifm"
-    return 0
-  fi
-  _ifm=$(ifconfig ath0 2>/dev/null | sed -n 's/.*Mask:\([0-9.]*\).*/\1/p' | sed -n 1p)
-  echo "${_ifm:-255.255.255.0}"
-}
-
-write_default_conf() {
-  mkdir -p /data/harmony 2>/dev/null || true
-  _adp=0
-  [ -s "$CONF" ] && tr -d '\r"' < "$CONF" 2>/dev/null | grep -qx 'USB_WIFI_ADAPTER=1' && _adp=1
-  cat << EOF > "${CONF}.new" && mv -f "${CONF}.new" "$CONF" || rm -f "${CONF}.new"
-ETH_ENABLED=1
-ETH_FALLBACK_WIFI=1
-ETH_MODE="dhcp"
-ETH_IP=""
-ETH_NETMASK=""
-ETH_GATEWAY=""
-ETH_DNS=""
-USB_WIFI_SETUP=1
-USB_WIFI_ADAPTER=${_adp}
-EOF
-}
-
 load_config() {
-  ETH_ENABLED=1
-  ETH_FALLBACK_WIFI=1
-  ETH_MODE="dhcp"
-  ETH_IP=""
-  ETH_NETMASK=""
-  ETH_GATEWAY=""
-  ETH_DNS=""
-  USB_WIFI_SETUP=1
-  _seen_any=0
-  if [ -s "$CONF" ]; then
+  if [ -f "$CONF" ]; then
     # Parse KEY=VALUE safely
     while IFS='=' read -r key val || [ -n "$key" ]; do
       key=$(echo "$key" | tr -d ' \t\r\n')
       val=$(echo "$val" | tr -d '\r\n"')
       case "$key" in
-        ETH_ENABLED) case "$val" in 0|1) ETH_ENABLED="$val"; _seen_any=1 ;; esac ;;
-        ETH_FALLBACK_WIFI) case "$val" in 0|1) ETH_FALLBACK_WIFI="$val"; _seen_any=1 ;; esac ;;
-        USB_WIFI_SETUP) case "$val" in 0|1) USB_WIFI_SETUP="$val"; _seen_any=1 ;; esac ;;
-        USB_WIFI_ADAPTER) case "$val" in 0|1) _seen_any=1 ;; esac ;;
-        ETH_MODE) case "$val" in dhcp|static) ETH_MODE="$val"; _seen_any=1 ;; esac ;;
-        ETH_IP) ETH_IP="$val"; _seen_any=1 ;;
-        ETH_NETMASK) ETH_NETMASK="$val"; _seen_any=1 ;;
-        ETH_GATEWAY) ETH_GATEWAY="$val"; _seen_any=1 ;;
-        ETH_DNS) ETH_DNS="$val"; _seen_any=1 ;;
+        ETH_ENABLED) case "$val" in 0|1) ETH_ENABLED="$val" ;; esac ;;
+        ETH_FALLBACK_WIFI) case "$val" in 0|1) ETH_FALLBACK_WIFI="$val" ;; esac ;;
+        USB_WIFI_SETUP) case "$val" in 0|1) USB_WIFI_SETUP="$val" ;; esac ;;
+        ETH_MODE) ETH_MODE="$val" ;;
+        ETH_IP) ETH_IP="$val" ;;
+        ETH_NETMASK) ETH_NETMASK="$val" ;;
+        ETH_GATEWAY) ETH_GATEWAY="$val" ;;
+        ETH_DNS) ETH_DNS="$val" ;;
       esac
     done < "$CONF"
   fi
-  if [ ! -s "$CONF" ] || [ "$_seen_any" = 0 ]; then
-    log "ethernet.conf missing, empty, or invalid; writing default (ETH_ENABLED=1, dhcp)."
-    write_default_conf
-  fi
-  if is_pro_2400 && [ "$ETH_ENABLED" != "1" ]; then
-    log "Onboard Ethernet (Pro 2400) cannot be disabled; ignoring ETH_ENABLED=0."
-    ETH_ENABLED=1
-  fi
 }
+load_config
 
 # ETH_DNS may list several servers (space or comma separated): one nameserver line each.
 # Only blanks or commas leave /etc/resolv.conf alone (printf wrote an empty "nameserver" line);
@@ -240,13 +142,7 @@ is_onboard_eth() {
   # On standard Hub, eth1 has no physical PHY/RJ45, so carrier is always 0.
   if [ -d /sys/class/net/eth1 ]; then
     [ -e /usr/bin/network_switch.sh ] && return 0
-    [ -d /sys/class/net/ethsw ] && return 0
     skin=$(cat /data/harmony/skin 2>/dev/null)
-    if [ -z "$skin" ]; then
-      for _hu in /data/harmony/bin/hub_util /usr/lib/kernel6/bin/hub_util; do
-        [ -x "$_hu" ] && skin=$("$_hu" mfg skin 2>/dev/null) && [ -n "$skin" ] && break
-      done
-    fi
     [ "$skin" = "115" ] && return 0
     if [ -f /sys/class/net/eth1/carrier ] && [ "$(cat /sys/class/net/eth1/carrier 2>/dev/null)" = "1" ]; then
       return 0
@@ -254,7 +150,6 @@ is_onboard_eth() {
   fi
   return 1
 }
-load_config
 
 find_eth_interface() {
   # 1. Onboard physical Ethernet (Pro 2400 has physical eth1 port)
@@ -263,24 +158,20 @@ find_eth_interface() {
     return 0
   fi
 
-  # 2. USB-based Ethernet adapters (eth2, usb0, etc.). An adapter plugged in again while its
-  # driver is loaded can keep eth0 or eth1 (start_usb_eth.sh renames at its start only): taken
-  # when nothing else is there, and only when it is a USB interface (bInterfaceClass, which an
-  # onboard port has not; hub_network_util.c does the same)
-  _usb_eth01=""
-  for ifpath in /sys/class/net/eth* /sys/class/net/usb*; do
+  # 2. USB-based Ethernet adapters (eth0, eth2, usb0, etc.)
+  for ifpath in /sys/class/net/*; do
     [ -d "$ifpath" ] || continue
     ifname="${ifpath##*/}"
     case "$ifname" in
-      eth0|eth1)
-        [ -z "$_usb_eth01" ] && [ -e "$ifpath/device/bInterfaceClass" ] && _usb_eth01="$ifname" ;;
-      *)
-        echo "$ifname"
-        return 0 ;;
+      eth*|usb*)
+        if [ "$ifname" != "eth0" ] && [ "$ifname" != "eth1" ] && [ "$ifname" != "wifi0" ] && [ "$ifname" != "ath0" ] && [ "$ifname" != "lo" ]; then
+          echo "$ifname"
+          return 0
+        fi
+        ;;
     esac
   done
-  [ -n "$_usb_eth01" ] || return 1
-  echo "$_usb_eth01"
+  return 1
 }
 
 ensure_wifi() {
@@ -289,7 +180,7 @@ ensure_wifi() {
   if ! ifconfig ath0 >/dev/null 2>&1; then
     /sbin/wlanconfig ath0 create wlandev wifi0 wlanmode sta 2>/dev/null || true
   fi
-  if ! pidof wpa_supplicant >/dev/null 2>&1; then
+  if ! ps | grep '[w]pa_supplicant' >/dev/null 2>&1; then
     /usr/sbin/wpa_supplicant -s -iath0 -c "$WPA_CONF" >/dev/null 2>&1 &
     sleep 2
   fi
@@ -373,16 +264,6 @@ start_eth() {
 
     if [ -z "$eth_if" ]; then
       log "No USB Ethernet adapter found on USB bus"
-      # Linux 6.18: the port goes back to a USB device (network and Wi-Fi setup for a computer),
-      # never while the USB stick holds data and cache (/usb): device mode cuts it off
-      if grep -q ' /usb ' /proc/mounts 2>/dev/null; then
-        log "USB port stays in host mode (USB stick with data and cache)"
-      elif [ -s "$WIFI_ADAPTER_FILE" ]; then
-        log "USB port stays in host mode (USB Wi-Fi adapter)"
-      elif [ -f "$USB_GADGET_SH" ] && [ -e /sys/bus/platform/devices/1b000000.usb/ci_hdrc.0/role ]; then
-        log "USB port back to device mode"
-        sh "$USB_GADGET_SH" start >> "$LOG" 2>&1 || log "USB device mode did not start"
-      fi
       return 1
     fi
 
@@ -410,9 +291,22 @@ start_eth() {
 
   echo 1 > /tmp/eth_conn_pipe 2>/dev/null || true
 
+  apply_eth_fix() {
+    local dev="$1"
+    [ -z "$dev" ] && return 0
+    FIX_BIN=""
+    for b in /data/harmony/bin/eth_fix /cache/bin/eth_fix /usr/sbin/eth_fix; do
+      if [ -x "$b" ]; then FIX_BIN="$b"; break; fi
+    done
+    [ -n "$FIX_BIN" ] && "$FIX_BIN" "$dev" >> "$LOG" 2>&1 || true
+  }
+
+  apply_eth_fix "$eth_if"
+
   if [ "$ETH_MODE" = "static" ] && [ -n "$ETH_IP" ]; then
     log "Configuring static IP $ETH_IP on $eth_if..."
     ifconfig "$eth_if" "$ETH_IP" netmask "${ETH_NETMASK:-255.255.255.0}" up >> "$LOG" 2>&1
+    apply_eth_fix "$eth_if"
     route del default dev "$eth_if" 2>/dev/null || true
     route del default dev ath0 2>/dev/null || true
     if [ -n "$ETH_GATEWAY" ]; then
@@ -434,6 +328,7 @@ start_eth() {
       sleep 1
     done
     if [ -n "$eth_ip" ]; then
+      apply_eth_fix "$eth_if"
       route del default dev ath0 2>/dev/null || true
       send_garp "$eth_if" "$eth_ip"
       set_state "$eth_if:ethernet:$eth_ip"
@@ -460,83 +355,7 @@ stop_eth() {
   fi
 }
 
-# Linux 6.18: the USB Wi-Fi adapter rc.sh made the Hub's Wi-Fi (/tmp/harmony_wifi_adapter) was
-# unplugged: its ath0 is gone. Back to the built-in radio (ath9k, renamed ath0 as rc.sh does) on
-# the networks stored (a 2.4 GHz one is always kept: wifi_config.c), and, once nothing is left on
-# the port (no USB hub, no stick holding data and cache), the USB device side again.
-NET_DIR=/sys/class/net
-USB_DEV_DIR=/sys/bus/usb/devices
-USB_ROLE=/sys/bus/platform/devices/1b000000.usb/ci_hdrc.0/role
-PROC_MODULES=/proc/modules
-# the driver behind a network interface (empty when there is none)
-iface_driver() {
-  _l=$(readlink "$NET_DIR/$1/device/driver" 2>/dev/null)
-  echo "${_l##*/}"
-}
-# ath0 is the built-in radio's: its driver link names ath9k (the AHB platform driver), or, should
-# the link say nothing, ath9k is loaded and the adapter's driver ($1) is not
-ath0_is_builtin() {
-  [ -e "$NET_DIR/ath0" ] || return 1
-  [ "$(iface_driver ath0)" = ath9k ] && return 0
-  [ -z "$(iface_driver ath0)" ] && grep -q "^ath9k " "$PROC_MODULES" 2>/dev/null &&
-    ! grep -q "^$(echo "$1" | tr - _) " "$PROC_MODULES" 2>/dev/null
-}
-# Each step is checked and the marker goes last, once ath0 is ath9k's: a run that failed or was
-# cut short (network_manager.sh apply kills the monitor with -9) is taken up again by the next
-# 3 s cycle. Failures are logged once per kind, not every cycle.
-adapter_fallback() {
-  [ -s "$WIFI_ADAPTER_FILE" ] || return 1
-  _drv=$(cat "$WIFI_ADAPTER_FILE")
-  if [ -e "$NET_DIR/ath0" ]; then
-    # the adapter's ath0: still plugged in. ath9k's: an earlier run got that far
-    ath0_is_builtin "$_drv" || return 1
-  else
-    [ -n "$adapter_fallback_seen" ] || log "USB Wi-Fi adapter ($_drv) unplugged: back to the built-in Wi-Fi"
-    adapter_fallback_seen=1
-    killall wpa_supplicant 2>/dev/null
-    kill -9 $(cat /var/run/udhcpc.ath0.pid 2>/dev/null) 2>/dev/null
-    rm -f /var/run/udhcpc.ath0.pid
-    _unloaded=1
-    if grep -q "^$(echo "$_drv" | tr - _) " "$PROC_MODULES" 2>/dev/null && ! modprobe -r "$_drv" 2>/dev/null; then
-      _unloaded=0
-      [ -n "$adapter_fallback_err_unload" ] || log "USB Wi-Fi adapter driver ($_drv) did not unload: trying again"
-      adapter_fallback_err_unload=1
-    fi
-    if ! modprobe ath9k 2>/dev/null; then
-      [ -n "$adapter_fallback_err_ath9k" ] || log "Built-in Wi-Fi driver (ath9k) did not load: trying again"
-      adapter_fallback_err_ath9k=1
-      return 0
-    fi
-    _i=0
-    while [ ! -e "$NET_DIR/wlan0" ] && [ ! -e "$NET_DIR/ath0" ] && [ $_i -lt 25 ]; do sleep 0.2; _i=$((_i + 1)); done
-    # with the adapter's driver still there, wlan0 may be the adapter come back: not renamed.
-    # This run's rename of ath9k's wlan0 is enough; another ath0 must show it is ath9k's.
-    _renamed=0
-    if [ $_unloaded = 1 ] && [ -e "$NET_DIR/wlan0" ] && [ ! -e "$NET_DIR/ath0" ]; then
-      ip link set wlan0 name ath0 && _renamed=1
-    fi
-    [ $_renamed = 1 ] || ath0_is_builtin "$_drv" || return 0
-  fi
-  ensure_wifi
-  # the port: device mode only when nothing is plugged in any more
-  if ls -d "$USB_DEV_DIR"/*-[1-9]* >/dev/null 2>&1; then
-    log "USB port stays in host mode (a USB device is still plugged in)"
-  elif grep -q ' /usb ' /proc/mounts 2>/dev/null; then
-    log "USB port stays in host mode (USB stick with data and cache)"
-  elif [ -f "$USB_GADGET_SH" ] && [ -e "$USB_ROLE" ]; then
-    log "USB port back to device mode"
-    sh "$USB_GADGET_SH" start >> "$LOG" 2>&1 || log "USB device mode did not start"
-  fi
-  rm -f "$WIFI_ADAPTER_FILE"
-  log "Built-in Wi-Fi (ath9k) is ath0 again"
-  adapter_fallback_seen=""
-  adapter_fallback_err_unload=""
-  adapter_fallback_err_ath9k=""
-  return 0
-}
-
 monitor_wifi() {
-  adapter_fallback && return 0
   # 1. Ensure ath0 interface exists and is up
   if ! ifconfig ath0 >/dev/null 2>&1; then
     log "ath0 missing, creating..."
@@ -545,17 +364,16 @@ monitor_wifi() {
   fi
 
   # 2. Ensure wpa_supplicant is running
-  if ! pidof wpa_supplicant >/dev/null 2>&1; then
+  if ! ps | grep '[w]pa_supplicant' >/dev/null 2>&1; then
     log "wpa_supplicant died, restarting..."
     /usr/sbin/wpa_supplicant -s -iath0 -c "$WPA_CONF" >/dev/null 2>&1 &
     sleep 2
   fi
 
   # 3. Check WPA association status
-  wpa_status=$(wpa_cli -i ath0 status 2>/dev/null)
-  wpa_st=$(echo "$wpa_status" | grep '^wpa_state=' | cut -d= -f2)
+  wpa_st=$(wpa_cli -i ath0 status 2>/dev/null | grep '^wpa_state=' | cut -d= -f2)
   if [ "$wpa_st" != "COMPLETED" ]; then
-    wifi_disc_count=$(( ${wifi_disc_count:-0} + 1 ))
+    wifi_disc_count=$(expr "$wifi_disc_count" + 1 2>/dev/null || echo 1)
     if [ "$wifi_disc_count" -eq 3 ]; then
       log "Wi-Fi state is '$wpa_st' for 30s, requesting reconnect..."
       wpa_cli -i ath0 reconnect >/dev/null 2>&1 || true
@@ -573,26 +391,6 @@ monitor_wifi() {
   fi
 
   wifi_disc_count=0
-
-  # 3b. On a fallback network (not the file's first one, id 0: wifi_config.c writes the Hub's
-  # own network first). wpa_supplicant is built without bgscan, so it does not scan while
-  # connected and would stay on the fallback until that one drops. A scan every
-  # FALLBACK_SCAN_CYCLES cycles (about 5 minutes) lets it go back by itself once the preferred
-  # network is visible again.
-  wpa_id=$(echo "$wpa_status" | grep '^id=' | cut -d= -f2)
-  if [ -n "$wpa_id" ] && [ "$wpa_id" != 0 ]; then
-    if [ -z "$fallback_scan_cycle" ]; then
-      log "Wi-Fi is on a fallback network (id $wpa_id): scanning for the preferred one every few minutes"
-      fallback_scan_cycle=0
-    fi
-    fallback_scan_cycle=$(( ${fallback_scan_cycle:-0} + 1 ))
-    if [ "$fallback_scan_cycle" -ge "${FALLBACK_SCAN_CYCLES:-100}" ]; then
-      fallback_scan_cycle=0
-      wpa_cli -i ath0 scan >/dev/null 2>&1 || true
-    fi
-  else
-    fallback_scan_cycle=""
-  fi
 
   # 4. Check IP address on ath0
   wifi_ip=$(ifconfig ath0 2>/dev/null | grep 'inet addr' | awk -F: '{print $2}' | awk '{print $1}')
@@ -618,7 +416,7 @@ monitor_wifi() {
         fi
         ;;
     esac
-    dhcp_fail_count=$(( ${dhcp_fail_count:-0} + 1 ))
+    dhcp_fail_count=$(expr "$dhcp_fail_count" + 1 2>/dev/null || echo 1)
     if ! pidof udhcpc >/dev/null 2>&1 || [ "$dhcp_fail_count" -ge 2 ]; then
       log "ath0 has no IP (fail count: $dhcp_fail_count), requesting DHCP lease..."
       kill -9 $(cat /var/run/udhcpc.ath0.pid 2>/dev/null) 2>/dev/null || killall -9 udhcpc 2>/dev/null || true
@@ -636,7 +434,7 @@ monitor_wifi() {
   esac
 
   # 5. Check Default Gateway connectivity every ~30 seconds (every 3rd cycle)
-  ping_check_cycle=$(( ${ping_check_cycle:-0} + 1 ))
+  ping_check_cycle=$(expr "$ping_check_cycle" + 1 2>/dev/null || echo 1)
   if [ "$ping_check_cycle" -ge 3 ]; then
     ping_check_cycle=0
     gw=$(route -n 2>/dev/null | awk '$1=="0.0.0.0" && $8=="ath0" {print $2}')
@@ -651,7 +449,7 @@ monitor_wifi() {
             ;;
           *)
             if [ "$gw_seen" = "1" ]; then
-              gw_fail_count=$(( ${gw_fail_count:-0} + 1 ))
+              gw_fail_count=$(expr "$gw_fail_count" + 1 2>/dev/null || echo 1)
               log "Gateway $gw ping failed ($gw_fail_count/5)"
               if [ "$gw_fail_count" -eq 3 ]; then
                 if [ "$ETH_MODE" = "static" ]; then
@@ -680,7 +478,7 @@ monitor_wifi() {
           [ -n "$gw" ] && route add default gw "$gw" dev ath0 2>/dev/null || true
           ;;
         *)
-          no_gw_count=$(( ${no_gw_count:-0} + 1 ))
+          no_gw_count=$(expr "$no_gw_count" + 1 2>/dev/null || echo 1)
           if [ "$no_gw_count" -ge 2 ]; then
             if [ "$ETH_MODE" = "static" ] && [ -n "$ETH_GATEWAY" ]; then
               log "Restoring default gateway $ETH_GATEWAY on ath0..."
@@ -743,7 +541,7 @@ send_garp() {
 migrate_to_ethernet() {
   local eth_if="$1"
   local target_ip="$2"
-  local target_mask="${3:-$(effective_netmask "$eth_if")}"
+  local target_mask="${3:-255.255.255.0}"
   local target_gw="$4"
   [ -z "$target_gw" ] && target_gw=$(get_current_gw)
   if [ -z "$target_gw" ] && [ -n "$target_ip" ]; then
@@ -765,7 +563,12 @@ migrate_to_ethernet() {
   # Assign IP to Ethernet
   ifconfig "$eth_if" "$target_ip" netmask "$target_mask" up >> "$LOG" 2>&1
 
-
+  # Disable hardware checksum & segmentation offload on MIPS to prevent corrupted TCP checksums
+  FIX_BIN=""
+  for b in /data/harmony/bin/eth_fix /cache/bin/eth_fix /usr/sbin/eth_fix; do
+    if [ -x "$b" ]; then FIX_BIN="$b"; break; fi
+  done
+  [ -n "$FIX_BIN" ] && "$FIX_BIN" "$eth_if" >> "$LOG" 2>&1 || true
 
   # Explicitly configure default route
   while route del default 2>/dev/null; do :; done
@@ -788,7 +591,7 @@ migrate_to_ethernet() {
 migrate_to_wifi() {
   local eth_if="$1"
   local target_ip="$2"
-  local target_mask="${3:-$(effective_netmask "$eth_if")}"
+  local target_mask="${3:-255.255.255.0}"
   local target_gw="$4"
   [ -z "$target_gw" ] && target_gw=$(get_current_gw)
   if [ -z "$target_gw" ] && [ -n "$target_ip" ]; then
@@ -862,19 +665,6 @@ do_boot() {
     log "Starting Onboard Ethernet (eth1)..."
   else
     log "Starting Ethernet (USB Host mode)..."
-  fi
-
-  # Linux 6.18: probing for a USB Ethernet adapter (host mode) loads drivers from flash for
-  # several seconds, which starved the Wi-Fi handshake (connected at 97 s instead of about 40 s).
-  # With a Wi-Fi network configured, it connects first (up to 30 s).
-  if [ "$ETH_ENABLED" = "1" ] && ! is_onboard_eth && [ -e /sys/class/udc/ci_hdrc.0 ] &&
-     grep -q '^[[:space:]]*ssid=' /etc/wpa_supplicant.conf 2>/dev/null; then
-    _w=0
-    while [ "$_w" -lt 30 ] && ! ifconfig ath0 2>/dev/null | grep -q 'inet addr'; do
-      sleep 1
-      _w=$((_w + 1))
-    done
-    log "Wi-Fi first: $( [ "$_w" -lt 30 ] && echo "up after ${_w}s" || echo "not up after 30s" ), then Ethernet"
   fi
 
   if [ "$ETH_ENABLED" != "1" ]; then

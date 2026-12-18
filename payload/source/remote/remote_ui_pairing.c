@@ -12,9 +12,8 @@ int pair_opt_count(void) {
 }
 
 void execute_pairing_menu_opt(int idx) {
-    /* is_remote_paired() also counts the saved pairing: out of range after a boot the Hub's
-     * address is not known yet */
-    bool is_paired = is_remote_paired();
+    bool is_paired = g_rf_link_connected || (g_pairing_state == 2) ||
+                     (g_paired_hub_addr[0] | g_paired_hub_addr[1] | g_paired_hub_addr[2] | g_paired_hub_addr[3]) != 0;
 
     if (g_unpair_confirm_active) {
         if (idx == 0) {
@@ -45,9 +44,8 @@ void render_pairing_screen(void) {
 
     fb_draw_text_aa(16, start_y + 8, tr(STR_RF_HARDWARE_LINK), RGB_CYAN, &g_font_title);
 
-    /* is_remote_paired() also counts the saved pairing: out of range after a boot the Hub's
-     * address is not known yet */
-    bool is_paired = is_remote_paired();
+    bool is_paired = g_rf_link_connected || (g_pairing_state == 2) ||
+                     (g_paired_hub_addr[0] | g_paired_hub_addr[1] | g_paired_hub_addr[2] | g_paired_hub_addr[3]) != 0;
 
     char status_str[64];
     if (g_unpair_confirm_active) {

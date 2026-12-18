@@ -12,10 +12,9 @@
 #include "remote_ui_scroll.h"
 #include "harmony_version.h"
 #include "remote_migrate.h"
-#include "remote_platform.h"
 #include "remote_flightlog.h"
 #include "remote_battery.h"
-#include "ota_source.h"
+#include "remote_touch_wake.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -31,9 +30,6 @@
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/ioctl.h>
-#include <sys/mount.h>
-#include <sys/stat.h>
-#include <dirent.h>
 #include <linux/fb.h>
 #include <linux/input.h>
 
@@ -172,16 +168,6 @@ static int start_thread(pthread_t *th, void *(*fn)(void *), const char *what) {
     return rc;
 }
 
-/* /data/platform: the platform this remote_ui is built for (remote_platform.h) */
-static void record_platform(void) {
-    char exe[256];
-    ssize_t len = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
-    if (len <= 0) return;
-    exe[len] = '\0';
-    if (remote_record_platform(exe, "/data", HARMONY_OTA_PLATFORM) > 0)
-        printf("[+] Recorded platform %s in /data/platform\n", HARMONY_OTA_PLATFORM);
-}
-
 static void sig_handler(int sig) {
     (void)sig;
     g_running = false;
@@ -204,6 +190,7 @@ static void key_set_swallowed(int code, bool on) {
 /* Touch controllers that report their own coordinate range (the Clearpad TM2176
  * on the Harmony Ultimate reports 0-782 x 0-1009) are scaled to the framebuffer.
  * Controllers whose range is already close to screen pixels are left as they are. */
+static remote_touch_wake_t s_touch_wake;
 static int s_touch_max_x = 0;
 static int s_touch_max_y = 0;
 
@@ -251,14 +238,9 @@ static int touch_scale(int v, int max, int out) {
     return scaled;
 }
 
-/* The end of a touch: the gesture screen's (a swipe's key released, a tap sent), a drag of the home
- * pages or a list that settles, anything else is a tap or swipe */
+/* The end of a touch: a drag of the home pages or a list settles, anything else is a tap or swipe */
 static void touch_released(void) {
     uint64_t ms = get_monotonic_ms();
-    if (gestures_touch_up(g_touch_cur_x, g_touch_cur_y)) {
-        reset_idle_timer();
-        return;
-    }
     if (home_scroll_touch_up(g_touch_cur_x, g_touch_cur_y, ms) ||
         list_scroll_touch_up(g_touch_cur_x, g_touch_cur_y, ms)) {
         reset_idle_timer();
@@ -268,102 +250,6 @@ static void touch_released(void) {
     handle_screen_touch_tap(g_touch_cur_x, g_touch_cur_y);
 }
 
-/* On Linux 6.18 the rootfs image omits /opt/luadraws/appscommon/asset; mount the untouched
- * stock root UBI volume read-only (ubifs or squashfs via UBI_IOCVOLCRBLK) and bind-mount
- * its asset tree so stock button/activity/device icons resolve without extra RF transfers. */
-static void mkdir_p_simple(const char *path) {
-    char tmp[128];
-    snprintf(tmp, sizeof(tmp), "%s", path);
-    for (char *p = tmp + 1; *p; p++) {
-        if (*p == '/') {
-            *p = '\0';
-            mkdir(tmp, 0755);
-            *p = '/';
-        }
-    }
-    mkdir(tmp, 0755);
-}
-
-/* Whether a directory has any entry: the asset tree is there (the stock system's, or mounted).
- * An empty one is the mount point an earlier boot left on the overlay of the data volume. */
-static bool dir_has_entries(const char *path) {
-    DIR *d = opendir(path);
-    if (!d) return false;
-    struct dirent *e;
-    bool any = false;
-    while ((e = readdir(d)) != NULL) {
-        if (strcmp(e->d_name, ".") != 0 && strcmp(e->d_name, "..") != 0) { any = true; break; }
-    }
-    closedir(d);
-    return any;
-}
-
-/* rcS of the Linux 6.18 system mounts the tree at each boot; this covers a 6.18 system from
- * before that rcS (it is only updated over USB, remote_ui also over RF) */
-static void mount_stock_assets_if_needed(void) {
-    if (getenv("HARMONY_MOCK_DIR")) return;
-    if (dir_has_entries("/opt/luadraws/appscommon/asset")) return;
-
-    DIR *d = opendir("/sys/class/ubi");
-    if (!d) return;
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL) {
-        if (strncmp(ent->d_name, "ubi0_", 5) != 0) continue;
-        char npath[96], vname[32] = {0};
-        snprintf(npath, sizeof(npath), "/sys/class/ubi/%s/name", ent->d_name);
-        FILE *f = fopen(npath, "r");
-        if (!f) continue;
-        if (fgets(vname, sizeof(vname), f)) {
-            vname[strcspn(vname, "\r\n")] = '\0';
-        }
-        fclose(f);
-        if (strcmp(vname, "root") != 0 && strcmp(vname, "rootfs") != 0 && strcmp(vname, "rom") != 0) continue;
-
-        mkdir_p_simple("/mnt/stock_root");
-        char src[64];
-        snprintf(src, sizeof(src), "ubi0:%s", vname);
-        bool mounted = (mount(src, "/mnt/stock_root", "ubifs", MS_RDONLY, NULL) == 0);
-        if (!mounted) {
-            const char *vol_idx = ent->d_name + 5;
-            char blk_dev[64], ubi_dev[64];
-            snprintf(blk_dev, sizeof(blk_dev), "/dev/ubiblock0_%s", vol_idx);
-            snprintf(ubi_dev, sizeof(ubi_dev), "/dev/%s", ent->d_name);
-            if (access(blk_dev, F_OK) != 0) {
-                int ufd = open(ubi_dev, O_RDONLY | O_CLOEXEC);
-                if (ufd >= 0) {
-                    struct { int8_t padding[128]; } __attribute__((packed)) req;
-                    memset(&req, 0, sizeof(req));
-                    unsigned long crblk = _IOW('O', 7, req);
-                    (void)ioctl(ufd, crblk, &req);
-                    close(ufd);
-                    for (int t = 0; t < 50 && access(blk_dev, F_OK) != 0; t++) usleep(10000);
-                }
-            }
-            if (access(blk_dev, F_OK) == 0) {
-                mounted = (mount(blk_dev, "/mnt/stock_root", "squashfs", MS_RDONLY, NULL) == 0);
-            }
-        }
-        if (mounted) {
-            if (access("/mnt/stock_root/opt/luadraws/appscommon/asset", F_OK) == 0) {
-                mkdir_p_simple("/opt/luadraws/appscommon/asset");
-                if (mount("/mnt/stock_root/opt/luadraws/appscommon/asset",
-                          "/opt/luadraws/appscommon/asset", NULL, MS_BIND, NULL) == 0) {
-                    printf("[+] Mounted stock assets from %s (%s)\n", ent->d_name, vname);
-                } else {
-                    printf("[-] Stock assets: bind mount failed (%s): stock icons will be missing\n", strerror(errno));
-                }
-            } else {
-                printf("[-] Stock assets: no asset tree on the %s volume\n", vname);
-                umount("/mnt/stock_root");
-            }
-        } else {
-            printf("[-] Stock assets: the %s volume could not be mounted: stock icons will be missing\n", vname);
-        }
-        break;
-    }
-    closedir(d);
-}
-
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
@@ -371,7 +257,6 @@ int main(int argc, char **argv) {
     /* Builds before the elite -> remote rename kept /data/elite_* files, and an older installer
      * may have started this binary as /data/elite_ui: rename them before any config is read */
     remote_migrate_legacy("/data");
-    record_platform();
 
     /* Every long-lived fd is close-on-exec: dropbear and the other helpers started with system()
      * must not hold the lock (the execv restart would find it taken), /dev/rfspi (one user only),
@@ -418,7 +303,6 @@ int main(int argc, char **argv) {
         printf("[!] No skin id in the mfg partition: the Hub will show the model as unknown\n");
     }
 
-    mount_stock_assets_if_needed();
     load_settings_conf();
     load_activity_usage();
 
@@ -460,7 +344,7 @@ int main(int argc, char **argv) {
         int bfd = open("/sys/class/backlight/ap3156_backlight/brightness", O_WRONLY);
         if (bfd >= 0) { write(bfd, "0\n", 2); close(bfd); }
     } else if (!g_touch_enabled) {
-        show_notice(tr(STR_NOTICE_NAV_MOVED), 3000);
+        show_notice("Screen nav moved to bottom buttons", 4000);
     }
 
     init_act_triggers();
@@ -626,7 +510,7 @@ int main(int argc, char **argv) {
         }
         uint64_t standby_s = (s_last_blank_time_ms > 0) ? (get_boot_ms() - s_last_blank_time_ms) / 1000 : 0;
         bool is_docked = is_remote_docked();
-        bool allow_gyro_wake = remote_gyro_wake_allowed();
+        bool allow_gyro_wake = !is_docked;
         if (g_gyro_fd >= 0 && !g_screen_on && g_gyro_enabled && allow_gyro_wake) {
             FD_SET(g_gyro_fd, &rfds);
             if (g_gyro_fd > max_fd) max_fd = g_gyro_fd;
@@ -657,9 +541,8 @@ int main(int argc, char **argv) {
 
         uint64_t now_ms = get_monotonic_ms();
         remote_wdt_ping();
-        /* the saved pairing too: after a boot the Hub's address is only learned over the link,
-         * so requiring it left the remote one sync attempt to find the Hub */
-        bool has_paired_hub = is_remote_paired();
+        bool has_paired_hub = (g_paired_hub_addr[0] != 0 || g_paired_hub_addr[1] != 0 ||
+                               g_paired_hub_addr[2] != 0 || g_paired_hub_addr[3] != 0);
         if (g_screen_on && g_rf_fd >= 0 && g_pairing_state != 1 && has_paired_hub && !g_is_syncing_config && !g_is_ota_updating && (now_ms - last_sync_query_ms >= 800)) {
             rf_send_sync_query();
             last_sync_query_ms = now_ms;
@@ -681,7 +564,7 @@ int main(int argc, char **argv) {
         if (s_nav_hold_code != 0 && now_ms >= s_nav_hold_next_ms) {
             /* the kernel's key state ends it too: a release that was never read would move the
              * selection (and keep the screen on) until the next key */
-            if (!g_screen_on || g_menu_open || ui_help_active() || ui_sleep_active() || !remote_hard_key_down(s_nav_hold_code)) {
+            if (!g_screen_on || g_menu_open || ui_help_active() || !remote_hard_key_down(s_nav_hold_code)) {
                 s_nav_hold_code = 0; /* the release can come while the screen is dark or the menu open */
             } else if (!g_is_switching_activity && !g_is_syncing_config && !g_is_ota_updating) {
                 /* the gates a key event passes: an overlay pauses the steps */
@@ -757,7 +640,6 @@ int main(int argc, char **argv) {
         }
 
         ui_help_tick(now_ms);
-        ui_sleep_tick(now_ms);
         remote_stream_tick(now_ms);
 
         if (g_confirm_pending_idx >= 0 && now_ms >= g_confirm_pending_deadline_ms) {
@@ -767,12 +649,6 @@ int main(int argc, char **argv) {
         if (g_confirm_pending_rf_code != 0 && now_ms >= g_confirm_pending_rf_deadline_ms) {
             g_confirm_pending_rf_code = 0;
             g_confirm_pending_rf_deadline_ms = 0;
-            g_screen_dirty = true;
-        }
-        if (g_confirm_pending_btn_idx >= 0 && now_ms >= g_confirm_pending_btn_deadline_ms) {
-            g_confirm_pending_btn_ctype = 0;
-            g_confirm_pending_btn_idx = -1;
-            g_confirm_pending_btn_deadline_ms = 0;
             g_screen_dirty = true;
         }
 
@@ -873,6 +749,7 @@ int main(int argc, char **argv) {
 
         if (home_scroll_tick(get_monotonic_ms())) g_screen_dirty = true;
         if (list_scroll_tick(get_monotonic_ms())) g_screen_dirty = true;
+        theme_schedule_tick(time(NULL));
         if (g_screen_dirty && g_screen_on) {
             render_screen();
         }
@@ -916,16 +793,7 @@ int main(int argc, char **argv) {
                     continue;
                 }
                 if (ev.type == EV_KEY) {
-                    if (!g_screen_on && (ev.value == 1 || key_woke)) {
-                        /* A press with the screen off: the key first. Only the idle timer and the
-                         * radio now, then the key is handled below as with the screen on, and the
-                         * screen is lit when no key event is waiting any more. Waking the screen
-                         * first cost the key the whole unblank and a full frame. */
-                        if (!key_woke) remote_key_wake_radio();
-                        key_woke = true;
-                    } else {
-                        reset_idle_timer();
-                    }
+                    key_woke = remote_key_prepare_input(ev.code, ev.value, key_woke);
                     /* The release of the key held over RF always goes out: an overlay, a view
                      * change or a blank screen would drop it below, and the hold repeats would
                      * go on until the next key */
@@ -950,8 +818,6 @@ int main(int argc, char **argv) {
                     if (g_menu_open && ev.value != 0 && ui_menu_handle_key(ev.code)) continue;
                     /* Help takes the D-pad, OK and Back; other keys, such as volume, still act */
                     if (!g_menu_open && ui_help_active() && ev.value != 0 && ui_help_handle_key(ev.code)) continue;
-                    /* The Sleep Timer screen too */
-                    if (!g_menu_open && ui_sleep_active() && ev.value != 0 && ui_sleep_handle_key(ev.code)) continue;
 
                     uint16_t rf_code = linux_to_harmony_rf_key(ev.code);
 
@@ -982,11 +848,76 @@ int main(int argc, char **argv) {
                     }
 
                     if (rf_code != 0) {
-                        /* A key that starts or stops an activity, or opens Help or the Sleep Timer,
-                         * acts on its press; any other goes to the Hub, held until its release
-                         * (remote_input.c, shared with the number pad and the gesture screen) */
-                        if (ev.value == 1) remote_key_down(rf_code);
-                        else if (ev.value == 0 && !remote_key_trigger(rf_code)) remote_key_up(rf_code);
+                        activity_trigger_btn_t *matched_trig = NULL;
+                        for (int t = 0; t < g_act_trigger_count; t++) {
+                            /* A Help key counts in its own activity; elsewhere the Hub maps the key */
+                            if (g_act_triggers[t].atype == 0x04 &&
+                                strcmp(g_act_triggers[t].target_act_id, g_active_activity_id) != 0) continue;
+                            if ((g_act_triggers[t].rf_key_code != 0 && g_act_triggers[t].rf_key_code == rf_code) ||
+                                strcasecmp(g_act_triggers[t].button_name, rf_short_button_name(rf_code)) == 0) {
+                                matched_trig = &g_act_triggers[t];
+                                break;
+                            }
+                        }
+
+                        if (matched_trig) {
+                            if (ev.value == 1 && matched_trig->atype == 0x04) {
+                                ui_help_start();
+                                g_screen_dirty = true;
+                            } else if (ev.value == 1) {
+                                const char *target_id = matched_trig->target_act_id;
+                                if (matched_trig->atype == 0x03) target_id = "-1";
+
+                                if (strcmp(g_active_activity_id, target_id) == 0) {
+                                    if (strcmp(target_id, "-1") == 0) {
+                                        show_notice("Already Powered Off", 2000);
+                                    } else {
+                                        show_notice("Activity already active", 2000);
+                                    }
+                                    g_screen_dirty = true;
+                                    continue;
+                                }
+
+                                uint64_t now = get_monotonic_ms();
+                                if (g_confirm_activity) {
+                                    if (g_confirm_pending_rf_code == rf_code && now < g_confirm_pending_rf_deadline_ms) {
+                                        g_confirm_pending_rf_code = 0;
+                                        g_confirm_pending_rf_deadline_ms = 0;
+                                    } else {
+                                        g_confirm_pending_rf_code = rf_code;
+                                        g_confirm_pending_rf_deadline_ms = now + 4000;
+                                        show_notice("Press again or OK to confirm", 3000);
+                                        g_screen_dirty = true;
+                                        continue;
+                                    }
+                                }
+
+                                const char *target_name = "PowerOff";
+                                if (strcmp(target_id, "-1") != 0) {
+                                    for (int a = 0; a < g_activity_count; a++) {
+                                        if (strcmp(g_activities[a].id, target_id) == 0) {
+                                            target_name = g_activities[a].name;
+                                            break;
+                                        }
+                                    }
+                                }
+                                trigger_activity_switch(target_id, target_name);
+                            }
+                            continue;
+                        }
+
+                        if (ev.value == 1) {
+                            rf_send_button_event(rf_code, 1);
+                            pthread_mutex_lock(&g_repeat_mutex);
+                            g_held_rf_code = rf_code;
+                            pthread_cond_signal(&g_repeat_cond);
+                            pthread_mutex_unlock(&g_repeat_mutex);
+                        } else if (ev.value == 0) {
+                            pthread_mutex_lock(&g_repeat_mutex);
+                            if (g_held_rf_code == rf_code) g_held_rf_code = 0;
+                            pthread_mutex_unlock(&g_repeat_mutex);
+                            rf_send_button_event(rf_code, 0);
+                        }
                     }
                 }
             }
@@ -997,6 +928,14 @@ int main(int argc, char **argv) {
             struct input_event ev;
             while (read(g_touch_fd, &ev, sizeof(ev)) == sizeof(ev)) {
                 if (ev.type == EV_KEY && ev.value == 0 && (ev.code == 102 || ev.code == 364)) remote_key_held_reset();
+                bool touch_wake = false;
+                if (remote_touch_wake_filter(&s_touch_wake, &ev, g_screen_on,
+                        g_touch_wake_only, g_touch_enabled, &touch_wake)) {
+                    g_touch_is_down = false;
+                    g_touch_need_down_latch = false;
+                    if (touch_wake) reset_idle_timer();
+                    continue;
+                }
                 if (!g_screen_on) {
                     bool should_wake = false;
                     if (ev.type == EV_KEY && ev.value == 1) {
@@ -1015,16 +954,7 @@ int main(int argc, char **argv) {
                     if (should_wake) {
                         log_power_debug("[*] Touch / Cap button wake event: type=%d, code=%d, val=%d\n",
                                         ev.type, ev.code, ev.value);
-                        if (!(ev.type == EV_KEY && (ev.code == 102 || ev.code == 364))) gestures_touch_woke();
                         reset_idle_timer();
-                    }
-                    /* A lift with the screen off still ends the touch: a swipe's key it held goes
-                     * up (the gesture screen), whatever blanked the screen under the finger */
-                    if ((ev.type == EV_KEY && ev.code == 330 && ev.value == 0) ||
-                        (ev.type == EV_ABS && ev.code == ABS_PRESSURE && ev.value == 0)) {
-                        g_touch_is_down = false;
-                        g_touch_need_down_latch = false;
-                        gestures_screen_off_lift();
                     }
                     continue;
                 }
@@ -1080,15 +1010,8 @@ int main(int argc, char **argv) {
                         g_touch_down_ms = get_monotonic_ms();
                         g_touch_need_down_latch = false;
                         printf("[*] Touch DOWN latched on SYN at (%d, %d)\n", g_touch_down_x, g_touch_down_y);
-                        /* The gesture screen and the activity screen's handle take their touches
-                         * whole: no list or page scrolls under them */
-                        if (!gestures_touch_down(g_touch_down_x, g_touch_down_y)) {
-                            home_scroll_touch_down(g_touch_down_x, g_touch_down_y, g_touch_down_ms);
-                            list_scroll_touch_down(g_touch_down_x, g_touch_down_y, g_touch_down_ms);
-                        }
-                    } else if (g_touch_is_down && gestures_touch_active()) {
-                        /* a swipe goes to the Hub while the finger moves, not when it lifts */
-                        gestures_touch_move(g_touch_cur_x, g_touch_cur_y);
+                        home_scroll_touch_down(g_touch_down_x, g_touch_down_y, g_touch_down_ms);
+                        list_scroll_touch_down(g_touch_down_x, g_touch_down_y, g_touch_down_ms);
                     } else if (g_touch_is_down) {
                         uint64_t ms = get_monotonic_ms();
                         if (home_scroll_touch_move(g_touch_cur_x, g_touch_cur_y, ms)) g_screen_dirty = true;
@@ -1102,7 +1025,8 @@ int main(int argc, char **argv) {
         if (g_gyro_fd >= 0 && FD_ISSET(g_gyro_fd, &rfds)) {
             struct input_event ev[16];
             ssize_t n = read(g_gyro_fd, ev, sizeof(ev));
-            bool allow_gyro_wake = remote_gyro_wake_allowed();
+            bool is_docked = is_remote_docked();
+            bool allow_gyro_wake = !is_docked;
             if (n > 0 && !g_screen_on && g_gyro_enabled && allow_gyro_wake) {
                 log_power_debug("[*] Accelerometer INT1 motion interrupt, waking display\n");
                 reset_idle_timer(); /* wakes and redraws; no second fb_set_blank(false) */

@@ -12,6 +12,7 @@ typedef enum {
     REMOTE_LANG_NL,
     REMOTE_LANG_ES,
     REMOTE_LANG_IT,
+    REMOTE_LANG_HE,
     REMOTE_LANG_COUNT
 } remote_lang_t;
 
@@ -113,11 +114,6 @@ typedef enum {
     STR_DISPLAY_THEME,
     STR_HOME_LAYOUT,
     STR_CLEAN_WAKE,
-    STR_FONT_SIZE,
-    STR_FONT_NORMAL,
-    STR_FONT_LARGE,
-    STR_FONT_XLARGE,
-    STR_NUMPAD_ENABLE,
     STR_ACTIVITY_ORDER,
 
     /* Settings TOUCH subview */
@@ -194,26 +190,6 @@ typedef enum {
     STR_HELP_FAILED,
     STR_HELP_BACK_CLOSES,
     STR_CHARGING,
-    STR_NUMPAD,
-    STR_NUMPAD_ENTER,
-    STR_FAVORITES,
-    STR_CONFIRM_QUESTION,
-    STR_PRESS_AGAIN_TO_CONFIRM,
-    STR_GESTURES_HINT,
-
-    /* Sleep Timer (issue #338) */
-    STR_SLEEP_TIMER,
-    STR_SLEEP_NOT_SET,
-    STR_SLEEP_OFF_IN,
-    STR_SLEEP_CANCELLED,
-    STR_SLEEP_CANCEL,
-    STR_SLEEP_ASKING,
-    STR_SLEEP_NO_ACTIVITY,
-    STR_SLEEP_FAILED,
-    STR_SLEEP_OTHER_ACTIVITY,
-    STR_SLEEP_MINUTES,
-    STR_SLEEP_HOURS,
-    STR_SLEEP_HOURS_MINUTES,
 
     STR_COUNT
 } remote_str_id_t;
@@ -225,7 +201,9 @@ const char *tr_lang(remote_str_id_t id, remote_lang_t lang);
 const char *remote_lang_code(remote_lang_t lang);
 const char *remote_lang_name(remote_lang_t lang);
 remote_lang_t remote_lang_from_code(const char *code);
+const char *tr_he(const char *en);
 void remote_lang_cycle(void);
+remote_lang_t remote_lang_from_hub(unsigned lang, remote_lang_t current);
 
 #ifdef __cplusplus
 }

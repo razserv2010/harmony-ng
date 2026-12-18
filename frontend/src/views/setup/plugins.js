@@ -293,11 +293,7 @@ export function createView() {
       marketplacePlugins.forEach(p => {
         const installed = installedPlugins.find(ip => ip.id === p.id);
         // only a newer catalog release is an update, never an older one
-        // or the same version built for this Hub's platform: an installed plugin the Hub does not
-        // start (compatible false: built for the other platform) takes this Hub's build without
-        // a version bump
-        const hasUpdate = installed && p.version && ((installed.version && versionOlder(installed.version, p.version))
-          || (installed.compatible === false && p.compatible !== false));
+        const hasUpdate = installed && installed.version && p.version && versionOlder(installed.version, p.version);
 
         const cardItem = h('div', {
           className: 'card',
@@ -332,7 +328,7 @@ export function createView() {
               className: 'badge badge-warning',
               style: { padding: '6px 12px' },
               title: p.incompatible_reason || '',
-              text: t('plg_needs_version', 'Needs Harmony-NG {version}', { version: String(p.min_harmony_version || '').replace(/^v/, '') }),
+              text: t('plg_needs_version', 'Needs HarmonyNG {version}', { version: String(p.min_harmony_version || '').replace(/^v/, '') }),
             }),
           ]) : h('div', {}, [
             installed && !hasUpdate && h('span', { className: 'badge badge-success', style: { padding: '6px 12px' }, text: t('plg_installed_badge', 'Installed') }),

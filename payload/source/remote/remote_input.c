@@ -9,7 +9,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <strings.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -87,110 +86,6 @@ bool remote_release_held_rf_key(int code) {
     pthread_mutex_unlock(&g_repeat_mutex);
     if (held) rf_send_button_event(rf_code, 0);
     return held;
-}
-
-const activity_trigger_btn_t *remote_key_trigger(uint16_t rf_code) {
-    for (int t = 0; t < g_act_trigger_count; t++) {
-        /* A Help or Sleep Timer key counts in its own activity; elsewhere the Hub maps the key */
-        if ((g_act_triggers[t].atype == 0x04 || g_act_triggers[t].atype == RF_ATYPE_SLEEP_MENU) &&
-            strcmp(g_act_triggers[t].target_act_id, g_active_activity_id) != 0) continue;
-        if ((g_act_triggers[t].rf_key_code != 0 && g_act_triggers[t].rf_key_code == rf_code) ||
-            strcasecmp(g_act_triggers[t].button_name, rf_short_button_name(rf_code)) == 0) {
-            return &g_act_triggers[t];
-        }
-    }
-    return NULL;
-}
-
-static uint16_t s_suppressed_up_code = 0;
-
-/* activity: the key acts on activities (a trigger), so the browsed device's confirm keys do not count */
-static bool confirm_rf_key_if_needed(uint16_t rf_code, bool activity) {
-    if (!(activity ? rf_activity_key_requires_confirm(rf_code) : rf_key_requires_confirm(rf_code))) return true;
-    uint64_t now = get_monotonic_ms();
-    if (g_confirm_pending_rf_code == (int)rf_code && now < g_confirm_pending_rf_deadline_ms) {
-        g_confirm_pending_rf_code = 0;
-        g_confirm_pending_rf_deadline_ms = 0;
-        show_notice(NULL, 0);
-        return true;
-    }
-    g_confirm_pending_rf_code = (int)rf_code;
-    g_confirm_pending_rf_deadline_ms = now + 4000;
-    s_suppressed_up_code = rf_code;
-    show_notice(tr(STR_PRESS_AGAIN_TO_CONFIRM), 4000);
-    render_screen();
-    return false;
-}
-
-void remote_key_trigger_press(const activity_trigger_btn_t *trig, uint16_t rf_code) {
-    if (trig->atype == 0x04) {
-        ui_help_start();
-        g_screen_dirty = true;
-        return;
-    }
-    if (trig->atype == RF_ATYPE_SLEEP_MENU) {
-        ui_sleep_open();
-        g_screen_dirty = true;
-        return;
-    }
-    const char *target_id = trig->atype == 0x03 ? "-1" : trig->target_act_id;
-    if (strcmp(g_active_activity_id, target_id) == 0) {
-        show_notice(strcmp(target_id, "-1") == 0 ? "Already Powered Off" : "Activity already active", 2000);
-        g_screen_dirty = true;
-        return;
-    }
-
-    if (!confirm_rf_key_if_needed(rf_code, true)) return;
-
-    const char *target_name = "PowerOff";
-    if (strcmp(target_id, "-1") != 0) {
-        for (int a = 0; a < g_activity_count; a++) {
-            if (strcmp(g_activities[a].id, target_id) == 0) {
-                target_name = g_activities[a].name;
-                break;
-            }
-        }
-    }
-    trigger_activity_switch(target_id, target_name);
-}
-
-bool remote_key_down(uint16_t rf_code) {
-    const activity_trigger_btn_t *trig = remote_key_trigger(rf_code);
-    if (trig) {
-        remote_key_trigger_press(trig, rf_code);
-        return false;
-    }
-    if (!confirm_rf_key_if_needed(rf_code, false)) return false;
-    s_suppressed_up_code = 0;
-    rf_send_button_event(rf_code, 1);
-    pthread_mutex_lock(&g_repeat_mutex);
-    g_held_rf_code = rf_code;
-    pthread_cond_signal(&g_repeat_cond);
-    pthread_mutex_unlock(&g_repeat_mutex);
-    return true;
-}
-
-void remote_key_up(uint16_t rf_code) {
-    if (s_suppressed_up_code == rf_code) {
-        s_suppressed_up_code = 0;
-        return;
-    }
-    pthread_mutex_lock(&g_repeat_mutex);
-    if (g_held_rf_code == rf_code) g_held_rf_code = 0;
-    pthread_mutex_unlock(&g_repeat_mutex);
-    rf_send_button_event(rf_code, 0);
-}
-
-void remote_key_tap(uint16_t rf_code) {
-    const activity_trigger_btn_t *trig = remote_key_trigger(rf_code);
-    if (trig) {
-        remote_key_trigger_press(trig, rf_code);
-        return;
-    }
-    if (!confirm_rf_key_if_needed(rf_code, false)) return;
-    /* The key goes down and up at once: the Hub sends the command once and repeats nothing */
-    rf_send_button_event(rf_code, 1);
-    rf_send_button_event(rf_code, 0);
 }
 
 #define KEY_HELD_AWAKE_MAX_MS (5 * 60 * 1000)
@@ -358,14 +253,6 @@ void handle_screen_touch_tap(int x, int y) {
         if (is_tap) ui_help_handle_tap(x, y);
         return;
     }
-    if (ui_sleep_active()) {
-        if (is_tap) ui_sleep_handle_tap(x, y);
-        else if (dx >= h_thresh && dx >= (abs(dy) * 3 / 2)) { /* left to right goes back, as elsewhere */
-            ui_sleep_close();
-            render_screen();
-        }
-        return;
-    }
     if (g_menu_open) {
         if (is_tap) ui_menu_handle_tap(x, y);
         else { ui_menu_close(); render_screen(); }
@@ -393,14 +280,9 @@ void handle_screen_touch_tap(int x, int y) {
         return;
     }
 
-    /* Left to right goes back; right to left advances from commands -> number pad -> favorites */
+    /* Horizontal swipes no longer cycle views; left to right goes back */
     if (!is_tap && abs(dx) >= h_thresh && abs(dx) >= (abs(dy) * 3 / 2) && y < FB_HEIGHT) {
         if (dx > 0 && ui_go_back()) render_screen();
-        else if (dx < 0 && g_current_view == VIEW_DEVICES) {
-            if (numpad_open() || favorites_open()) render_screen();
-        } else if (dx < 0 && g_current_view == VIEW_NUMPAD && favorites_open()) {
-            render_screen();
-        }
         return;
     }
 
@@ -492,7 +374,7 @@ void handle_screen_touch_tap(int x, int y) {
         }
         return;
     } else if (g_current_view == VIEW_DEVICES) {
-        int row = list_item_at(x, y);
+        int row = list_row_at(y);
         if (row >= 0) {
             g_selected_device_cmd = row;
             remote_haptic_tap();
@@ -501,27 +383,11 @@ void handle_screen_touch_tap(int x, int y) {
         } else if (get_active_dev_cmd_count() <= 0) {
             /* The hero card: a device row opens that device's commands */
             const rf_activity_t *act = rf_activity_by_id(g_active_activity_id);
-            int dev = act ? activity_card_device_at(act, activity_screen_bottom(), y) : -1;
+            int dev = act ? activity_card_device_at(act, FB_HEIGHT, y) : -1;
             if (dev >= 0) {
                 open_device_from_card(dev);
                 render_screen();
             }
-        }
-        return;
-    } else if (g_current_view == VIEW_NUMPAD) {
-        int key = numpad_key_at(x, y);
-        if (key >= 0) {
-            remote_haptic_tap();
-            numpad_press(key);
-            render_screen();
-        }
-        return;
-    } else if (g_current_view == VIEW_FAVORITES) {
-        int item = list_item_at(x, y);
-        if (item >= 0) {
-            remote_haptic_tap();
-            favorites_press(item);
-            render_screen();
         }
         return;
     } else if (g_current_view == VIEW_SETTINGS) {
@@ -557,10 +423,7 @@ void handle_screen_touch_tap(int x, int y) {
 
 void handle_navigation_key(int code, int value) {
     if (value == 1 && g_cap_buttons_enabled && (code == 102 || code == 364)) remote_haptic_tap();
-    if (value == 1) { /* the Activities and Devices keys leave Help and the Sleep Timer */
-        ui_help_close();
-        ui_sleep_close();
-    }
+    if (value == 1) ui_help_close(); /* the Activities and Devices keys leave Help */
     if (code == 364 && value == 0) {
         bool short_press = g_act_key_down_ms > 0 && !g_act_key_long_fired;
         g_act_key_down_ms = 0;
@@ -583,16 +446,13 @@ void handle_navigation_key(int code, int value) {
     if (value != 1 && value != 2) return;
     reset_idle_timer();
 
-    if (g_confirm_pending_idx >= 0 || g_confirm_pending_rf_code != 0 || g_confirm_pending_btn_idx >= 0 || g_unpair_confirm_active) {
+    if (g_confirm_pending_idx >= 0 || g_confirm_pending_rf_code != 0 || g_unpair_confirm_active) {
         if (code == 158 || code == 202 || code == 149 || code == 203 || (g_cap_buttons_enabled && (code == 364 || code == 102))) {
             printf("[*] Confirm cancelled by back/nav key (code=%d)\n", code);
             g_confirm_pending_idx = -1;
             g_confirm_pending_deadline_ms = 0;
             g_confirm_pending_rf_code = 0;
             g_confirm_pending_rf_deadline_ms = 0;
-            g_confirm_pending_btn_ctype = 0;
-            g_confirm_pending_btn_idx = -1;
-            g_confirm_pending_btn_deadline_ms = 0;
             g_unpair_confirm_active = false;
             show_notice(NULL, 0);
             render_screen();
@@ -645,12 +505,6 @@ void handle_navigation_key(int code, int value) {
             } else if (g_current_view == VIEW_DEVICE_BROWSER) {
                 device_browser_move(-1);
                 list_scroll_reveal(get_monotonic_ms());
-            } else if (g_current_view == VIEW_NUMPAD) {
-                g_numpad_sel = (g_numpad_sel + NUMPAD_KEYS - 1) % NUMPAD_KEYS;
-            } else if (g_current_view == VIEW_FAVORITES) {
-                int count = get_active_btn_count(RF_CTYPE_FAVORITE);
-                if (count > 0) g_fav_sel = (g_fav_sel > 0) ? g_fav_sel - 1 : count - 1;
-                list_scroll_reveal(get_monotonic_ms());
             } else if (g_current_view == VIEW_SETTINGS) {
                 if (g_settings_subview == SETTINGS_VIEW_CATEGORIES) {
                     g_selected_category = (g_selected_category + 5) % 6;
@@ -676,12 +530,6 @@ void handle_navigation_key(int code, int value) {
                 if (home_layout_is_carousel()) home_scroll_slide_from(old_page, get_monotonic_ms());
             } else if (g_current_view == VIEW_DEVICE_BROWSER) {
                 device_browser_move(1);
-                list_scroll_reveal(get_monotonic_ms());
-            } else if (g_current_view == VIEW_NUMPAD) {
-                g_numpad_sel = (g_numpad_sel + 1) % NUMPAD_KEYS;
-            } else if (g_current_view == VIEW_FAVORITES) {
-                int count = get_active_btn_count(RF_CTYPE_FAVORITE);
-                if (count > 0) g_fav_sel = (g_fav_sel < count - 1) ? g_fav_sel + 1 : 0;
                 list_scroll_reveal(get_monotonic_ms());
             } else if (g_current_view == VIEW_SETTINGS) {
                 if (g_settings_subview == SETTINGS_VIEW_CATEGORIES) {
@@ -715,7 +563,13 @@ void handle_navigation_key(int code, int value) {
                         g_factory_reset_stage = 0;
                         g_suspend_countdown_start_ms = 0;
                         g_selected_sub_item = was_suspend ? SETTINGS_POWER_SUSPEND_ITEM : (was_reboot ? 1 : 2);
-                    } else if (g_settings_subview != SETTINGS_VIEW_CATEGORIES) {
+                    } else if (g_settings_subview == SETTINGS_VIEW_THEME_SCHEDULE) {
+                g_settings_subview = SETTINGS_VIEW_TEXT;
+                g_selected_sub_item = 2;
+            } else if (g_settings_subview == SETTINGS_VIEW_TEXT) {
+                g_settings_subview = SETTINGS_VIEW_DISPLAY;
+                g_selected_sub_item = 5;
+            } else if (g_settings_subview != SETTINGS_VIEW_CATEGORIES) {
                         g_settings_subview = SETTINGS_VIEW_CATEGORIES;
                         g_factory_reset_stage = 0;
                         g_suspend_countdown_start_ms = 0;
@@ -732,7 +586,7 @@ void handle_navigation_key(int code, int value) {
             if (g_current_view == VIEW_DEVICE_BROWSER) {
                 if (g_browse_dev >= 0) {
                     device_browser_back();
-                } else if (!favorites_open() && !numpad_open()) {
+                } else {
                     g_current_view = VIEW_DEVICES;
                 }
             } else if (g_current_view == VIEW_PAIRING) {
@@ -747,18 +601,19 @@ void handle_navigation_key(int code, int value) {
                     g_factory_reset_stage = 0;
                     g_suspend_countdown_start_ms = 0;
                     g_selected_sub_item = was_suspend ? SETTINGS_POWER_SUSPEND_ITEM : (was_reboot ? 1 : 2);
-                } else if (g_settings_subview != SETTINGS_VIEW_CATEGORIES) {
+                } else if (g_settings_subview == SETTINGS_VIEW_THEME_SCHEDULE) {
+                g_settings_subview = SETTINGS_VIEW_TEXT;
+                g_selected_sub_item = 2;
+            } else if (g_settings_subview == SETTINGS_VIEW_TEXT) {
+                g_settings_subview = SETTINGS_VIEW_DISPLAY;
+                g_selected_sub_item = 5;
+            } else if (g_settings_subview != SETTINGS_VIEW_CATEGORIES) {
                     g_settings_subview = SETTINGS_VIEW_CATEGORIES;
                     g_factory_reset_stage = 0;
                     g_suspend_countdown_start_ms = 0;
                 } else {
                     open_device_browser();
                 }
-            } else if (g_current_view == VIEW_FAVORITES) {
-                if (!numpad_open()) g_current_view = VIEW_DEVICES;
-            } else if (g_current_view == VIEW_NUMPAD || g_current_view == VIEW_GESTURES) {
-                /* the gesture screen is pulled up from the activity's commands: back down to them */
-                g_current_view = VIEW_DEVICES;
             } else if (g_current_view == VIEW_DEVICES) {
                 g_current_view = VIEW_ACTIVITIES;
             } else if (g_current_view == VIEW_ACTIVITIES) {
@@ -798,11 +653,7 @@ void handle_navigation_key(int code, int value) {
                 g_selected_sub_item = 0;
             } else if (g_current_view == VIEW_ACTIVITIES) {
                 g_current_view = VIEW_DEVICES;
-            } else if (g_current_view == VIEW_DEVICES || g_current_view == VIEW_GESTURES) {
-                if (!numpad_open() && !favorites_open()) open_device_browser();
-            } else if (g_current_view == VIEW_NUMPAD) {
-                if (!favorites_open()) open_device_browser();
-            } else if (g_current_view == VIEW_FAVORITES) {
+            } else if (g_current_view == VIEW_DEVICES) {
                 open_device_browser();
             } else if (g_current_view == VIEW_DEVICE_BROWSER) {
                 g_current_view = VIEW_SETTINGS;
@@ -827,8 +678,7 @@ void handle_navigation_key(int code, int value) {
                 show_notice(NULL, 0);
                 activity_trigger_btn_t *matched_trig = NULL;
                 for (int t = 0; t < g_act_trigger_count; t++) {
-                    /* Help and the Sleep Timer need no confirmation */
-                    if (g_act_triggers[t].atype == 0x04 || g_act_triggers[t].atype == RF_ATYPE_SLEEP_MENU) continue;
+                    if (g_act_triggers[t].atype == 0x04) continue; /* Help needs no confirmation */
                     if ((g_act_triggers[t].rf_key_code != 0 && g_act_triggers[t].rf_key_code == pending_rf) ||
                         strcasecmp(g_act_triggers[t].button_name, rf_short_button_name(pending_rf)) == 0) {
                         matched_trig = &g_act_triggers[t];
@@ -851,13 +701,6 @@ void handle_navigation_key(int code, int value) {
                     render_screen();
                     break;
                 }
-                /* OK confirms any other pending key too (number pad, hard key, gesture): it
-                 * sends that key, never OK's own action on the selection */
-                s_suppressed_up_code = 0;
-                rf_send_button_event((uint16_t)pending_rf, 1);
-                rf_send_button_event((uint16_t)pending_rf, 0);
-                render_screen();
-                break;
             }
             if (g_confirm_pending_idx >= 0 && g_confirm_pending_idx < g_activity_count &&
                 get_monotonic_ms() < g_confirm_pending_deadline_ms) {
@@ -878,12 +721,6 @@ void handle_navigation_key(int code, int value) {
                 render_screen();
             } else if (g_current_view == VIEW_DEVICES) {
                 execute_active_dev_cmd(g_selected_device_cmd);
-                render_screen();
-            } else if (g_current_view == VIEW_NUMPAD) {
-                numpad_press(g_numpad_sel);
-                render_screen();
-            } else if (g_current_view == VIEW_FAVORITES) {
-                favorites_press(g_fav_sel);
                 render_screen();
             } else if (g_current_view == VIEW_SETTINGS) {
                 if (g_settings_subview == SETTINGS_VIEW_CATEGORIES) {

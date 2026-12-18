@@ -1,6 +1,6 @@
 # Harmony Touchscreen Remote - First Time Installation & Rooting Guide
 
-This guide covers initial USB rooting and installation of the **Harmony-NG** custom firmware (`remote_ui`) on the Logitech Harmony touchscreen remotes, such as the Harmony Elite 950 (Models N-R0007 / N-R0010), the Harmony Ultimate and the Harmony Pro 2400 Remote (Skin 116).
+This guide covers initial USB rooting and installation of the **HarmonyNG** custom firmware (`remote_ui`) on the Logitech Harmony touchscreen remotes, such as the Harmony Elite 950 (Models N-R0007 / N-R0010), the Harmony Ultimate and the Harmony Pro 2400 Remote (Skin 116).
 
 > [!NOTE]
 > **Harmony Pro 2400 Remote, Ultimate (Home) & Touch Compatibility**:
@@ -37,8 +37,8 @@ cd harmony-ng
 
 # Bootlin ARM toolchain (the one the release build uses), unpacked into build/toolchains/
 mkdir -p build/toolchains
-curl -fsSLO https://toolchains.bootlin.com/downloads/releases/toolchains/armv5-eabi/tarballs/armv5-eabi--uclibc--stable-2026.08-1.tar.xz
-tar -xJf armv5-eabi--uclibc--stable-2026.08-1.tar.xz -C build/toolchains/
+curl -fsSLO https://toolchains.bootlin.com/downloads/releases/toolchains/armv5-eabi/tarballs/armv5-eabi--uclibc--stable-2017.05-toolchains-1-1.tar.bz2
+tar -xjf armv5-eabi--uclibc--stable-2017.05-toolchains-1-1.tar.bz2 -C build/toolchains/
 
 # Compile ARM userspace binaries
 ./build/compile_all.sh remote
@@ -56,7 +56,7 @@ Without these copies `deploy_remote.py` installs no `/data/dropbear` and says no
 ## 2. Automated USB HID Rooting & Firmware Update
 
 > [!IMPORTANT]
-> **Up-to-Date Firmware Required**: Harmony-NG requires the latest official Logitech firmware (**v4.15.330** for Elite / Ultimate / 950). You do **not** need the proprietary Logitech desktop app or MyHarmony software. Our automated tooling checks, downloads, and flashes firmware directly over USB HID.
+> **Up-to-Date Firmware Required**: HarmonyNG requires the latest official Logitech firmware (**v4.15.330** for Elite / Ultimate / 950). You do **not** need the proprietary Logitech desktop app or MyHarmony software. Our automated tooling checks, downloads, and flashes firmware directly over USB HID.
 
 1. Connect the remote directly to your host PC via Micro-USB (bottom port).
 2. Check USB connection and driver status at any time:
@@ -67,7 +67,7 @@ Without these copies `deploy_remote.py` installs no `/data/dropbear` and says no
    # Or from extracted release zip (there the tool is tools/setup_remote.py, in every command of this guide):
    python tools/setup_remote.py --check-usb
    ```
-3. Root the remote (step 1 installs no Harmony-NG program yet, so the backup of section 3 still sees the stock files):
+3. Root the remote (step 1 installs no HarmonyNG program yet, so the backup of section 3 still sees the stock files):
    ```bash
    python remote/setup_remote.py --step 1
    ```
@@ -109,13 +109,12 @@ The tool automatically:
 > ```
 > `extract-icons` needs 7-Zip (`7z` or `7zz` in the PATH) and downloads the remote firmware to `firmware/` when no bundle is there yet. The archive is for the Hub deploy, which looks for `build/icons.tar.gz` in a git checkout and for `icons.tar.gz` in the folder of the Hub release bundle (there: `--archive icons.tar.gz`).
 > `flash` writes a bundle only when its intended skins list the skin the device reports over USB (a remote without a bundle of its own gets the remote bundle the tool picks for it); `--force` overrides that check.
-> Certificates: queries and downloads always check certificates, with the system CA store first, then the `certifi` package when installed, then the CA file shipped with the tools (`config/cacert.pem` in a release bundle). `check-certs` says which one verifies Logitech's service; `install-certs` installs root certificates for Python (the python.org macOS installer, otherwise `pip install certifi`) and does nothing when the system store already works.
 
 ---
 
 ## 3. Stock Remote Backup (Automatic)
 
-As soon as SSH is up, `setup_remote.py` saves `/data`, `/opt/luadraws` and `/etc` of the remote to `backups/remote/remote_backup_<timestamp>.tar`, before the Harmony-NG runtime is installed. The first backup is also kept as `backups/remote/golden_remote_backup.tar`, which later runs never overwrite.
+As soon as SSH is up, `setup_remote.py` saves `/data`, `/opt/luadraws` and `/etc` of the remote to `backups/remote/remote_backup_<timestamp>.tar`, before the HarmonyNG runtime is installed. The first backup is also kept as `backups/remote/golden_remote_backup.tar`, which later runs never overwrite.
 
 The stock BusyBox on the Elite, 950, Touch and Ultimate has no `tar`. The tool copies the project's own ARM BusyBox to `/tmp/busybox` (RAM) for the backup and removes it afterwards; nothing is written to flash. It looks for that BusyBox in `bin/` of the release bundle or in `remote/bin/` after `./build/build_busybox.sh arm`.
 
@@ -134,7 +133,7 @@ Every rooted remote answers at `192.168.2.1` and gets a new SSH host key when it
 
 ---
 
-## 4. Deploy Harmony-NG Firmware
+## 4. Deploy HarmonyNG Firmware
 
 Run the deployment script to push `remote_ui` (touch UI & framebuffer engine) to the remote:
 
@@ -153,25 +152,6 @@ The script:
 3. Installs safe startup persistence into `/etc/init.d/rcS.local`.
 4. Disables the stock `luadraws` runtime to free `/dev/fb0` and `/dev/rfspi`, and deletes the stock `/data/resources/ActivityList.json`.
 5. Starts `remote_ui` with immediate vector graphics rendering. It restarts `remote_ui` without a reboot; it reboots the remote only with `--reboot`, or when an old process still holds the hardware watchdog.
-
-**A remote on the stock kernel (2.6.37).** This runtime is built for the Linux 6.18 system (64-bit time,
-`bin/platform` is `v4-time64`): `remote_ui`, `remote_sync` and the build's BusyBox do not run on the stock
-kernel. On such a remote `deploy_remote.py` (and step 2 of `setup_remote.py`) installs only the SSH
-programs, the scripts and `busybox_stock` (static, for the stock kernel) as `/data/busybox`, and keeps
-the stock programs as they are (instead of starting `remote_ui`): the stock UI starts at the next boot,
-so restart the remote if it shows no UI. SSH over USB on such a remote starts only at a boot with the USB
-cable connected, so restart it with the cable in before the switch. Then switch the remote with
-`python tools/install_remote_kernel6.py` (section 8) and run `deploy_remote.py` again for `remote_ui`
-(RF pairing in section 5 requires `remote_ui`).
-
-**The platform mark `/data/platform`.** The platform of the installed `remote_ui` (`v4` or
-`v4-time64`, the build's `bin/platform`). `deploy_remote.py` and `setup_remote.py` write it with
-`remote_ui` (not when they install only the stock-kernel tools), and `remote_ui` writes it itself at
-each start when it runs from `/data` (an RF update installs no mark of its own). At boot,
-`init.sh` and `rcS.local` read it on the stock kernel: with `v4-time64`, or without an executable
-`/data/remote_ui`, they keep the stock UI (a `v4-time64` `remote_ui` cannot run there). No file and
-a `remote_ui` counts as a `remote_ui` that runs on the stock kernel (`v4`, from before the mark). A
-factory reset (`factory_reset.sh`) removes it with the rest of the runtime.
 
 Other options: `--key <file>` (the SSH private key; default: the file named by `$SSH_KEY`, else the newest `~/.ssh/harmony_owner_*` key), `--user`, `--no-sync` (does not ask for a full configuration sync from the Hub after the start) and `--no-screen` (no-screen mode, for a remote with a broken screen).
 
@@ -220,7 +200,7 @@ To reset the remote to factory state without SSH or even if userland software is
 
 ### Software Stock Revert (Over SSH / USB Network)
 
-To cleanly remove Harmony-NG software and restore stock Logitech binaries over SSH. Every way below, and Settings > Factory Reset on the remote, runs the same script, `remote/factory_reset.sh` (on the remote `/data/factory_reset.sh`). It deletes the remote's settings, the Hub's activity and device names stored on it, its logs and SSH access (authorized keys and host keys); the RF pairing with the Hub is kept by the radio chip, and the stock firmware's own data (`/data/resources`) stays. The hardware button combination above wipes everything.
+To cleanly remove HarmonyNG software and restore stock Logitech binaries over SSH. Every way below, and Settings > Factory Reset on the remote, runs the same script, `remote/factory_reset.sh` (on the remote `/data/factory_reset.sh`). It deletes the remote's settings, the Hub's activity and device names stored on it, its logs and SSH access (authorized keys and host keys); the RF pairing with the Hub is kept by the radio chip, and the stock firmware's own data (`/data/resources`) stays. The hardware button combination above wipes everything.
 
 ```bash
 # Using Python:
@@ -234,68 +214,9 @@ Both ask for a typed word before they change anything: `tools/factory_reset.py` 
 (`--force` skips the question), `deploy_remote.py --factory-reset` for `RESET`.
 
 Both stop the runtime, put back the stock boot script (the saved original, or a clean one), make
-the stock programs executable again, remove the Harmony-NG files and links and reboot. SSH access
+the stock programs executable again, remove the HarmonyNG files and links and reboot. SSH access
 goes with them (the Dropbear files and the boot trigger `/etc/tdeenable`): to get it back, root
 the remote again (section 2).
-
----
-
-## 8. Linux 6.18 Kernel (Screen Remotes, Experimental)
-
-The screen remotes (Elite 950, Ultimate, Ultimate Home / Touch, Pro 2400 remote) share one board
-("Juniper", one stock kernel for all) and can run a Linux 6.18 kernel with its own small root file system instead of the stock
-2.6.37 one. Tested on an Elite 950 only so far; the others run the same kernel. Harmony-NG (`/data`) stays as it is. The switch writes the `kernel` UBI volume,
-writes the running stock kernel to `kernel2` (U-Boot starts `kernel2` when `kernel` is cut, so a
-cut write still boots a working stock system; the original `kernel2`, an older stock build, is
-only in the backup of the first run, so `--no-backup` loses it; a later run's backup has the
-kept stock kernel in `kernel2`) and adds `kernel6/` to the data volume. The stock
-system files stay untouched. Install a current Harmony-NG first (section 4): the tools use its `/data/busybox`,
-and the installer refuses an older `/data/init.sh` (it could not finish a factory reset started on 6.18).
-
-The release bundle (`harmony-remote-v*.zip`) has the built system in `kernel6/`: run
-`python tools/install_remote_kernel6.py` from the unpacked bundle and skip the build.
-
-Build (WSL or Linux):
-
-```bash
-bash build/build_busybox.sh arm                  # remote/bin/busybox (static)
-HOST_TOOLS=$HOME/kbuild6/tools bash build/build_kernel6_remote.sh
-HOST_TOOLS=$HOME/kbuild6/tools bash build/build_rootfs6_remote.sh
-```
-
-Install or update, with the remote on USB (192.168.2.1):
-
-```bash
-python tools/install_remote_kernel6.py
-```
-
-On the stock kernel it first backs up every UBI volume to `backups/remote-<date>/` (about 120 MB,
-roughly 20 minutes over USB), then copies the files and writes the kernel. On 6.18 it updates
-the kernel and root file system. It waits until the remote is back on 6.18. If the kernel write
-fails, keep the remote plugged in and run it again (`--no-backup` when the backup of that run is
-complete; a rerun's backup takes the stock kernel kept on the remote, as the cut `kernel` volume
-cannot be read). If the remote restarted first, it runs stock from `kernel2`: run the tool again from
-there, or `rollback_remote_kernel6.py` to write the stock kernel back to `kernel` and stay on stock.
-
-Back to the stock kernel:
-
-```bash
-python tools/rollback_remote_kernel6.py --backup backups/remote-<date>
-# without a backup: the stock kernel kept on the remote (kernel6/stock.uImage), or kernel2
-python tools/rollback_remote_kernel6.py
-python tools/rollback_remote_kernel6.py --kernel2
-```
-
-Add `--remove-files` to delete `kernel6/` from the data volume once the stock system is back.
-
-A remote on the `v4-time64` Harmony-NG programs (64-bit time, which the stock kernel cannot run)
-first gets the v4 programs back (`remote_ui`, `remote_sync`, `busybox`), so it keeps Harmony-NG and
-SSH on the stock kernel. The previous `remote_ui` an RF update kept (`/data/remote_ui.bak`, a
-`v4-time64` build there) is removed, so `init.sh` never falls back to a program the stock kernel
-cannot run. The tool downloads the v4 remote bundle kept in the GitHub release `stock-remote`
-(the one of 4.0.0 beta3, the last v4 release: from the final 4.0.0 the releases are `v4-time64`)
-and checks it against that release's `sha256sums.txt`. Without internet, pass a v4 remote bundle:
-`--runtime harmony-remote-v4.x.y.tar.gz` (or its unpacked folder).
 
 ---
 
@@ -314,7 +235,7 @@ The Harmony Elite features a **128 MB NAND Flash** with 64 MB mobile DDR RAM:
 | `nand0,2` | `/opt` | SquashFS/JFFS2 | 32.0 MB | ~8 MB Free | Stock Lua UI (`luadraws`) and HBUS binaries. |
 
 - `remote_ui` binary: **~718 KB**
-- Total Harmony-NG footprint on `/data`: **< 3 MB** out of 32 MB free space.
+- Total HarmonyNG footprint on `/data`: **< 3 MB** out of 32 MB free space.
 
 ### Harmony Ultimate (2013)
 

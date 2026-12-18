@@ -4,8 +4,6 @@
 #include "cJSON.h"
 #include "atomic_file.h"
 #include "rf_slot_table.h"
-#include "ota_source.h"
-#include "harmony_version.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -33,7 +31,7 @@ uint8_t g_fw_version = 0;
 volatile bool g_pairing_mode = false;
 volatile bool g_config_push_running = false;
 uint8_t g_config_version = 1;
-int g_log_level = LOG_LEVEL_INFO; /* hub_log.h LOG_LVL_DEFAULT */
+int g_log_level = LOG_LEVEL_INFO;
 int g_debug_logging = 0;
 
 remote_battery_t g_remote_batteries[MAX_PAIRED_REMOTES];
@@ -197,10 +195,10 @@ void rf_slot_forget(uint8_t slot) {
     snprintf(v->sw_version, sizeof(v->sw_version), "%s", "unknown");
     v->config_version = 0;
     v->caps = 0;
+    v->caps2 = 0;
     v->last_report_ms = 0;
     v->remote_id[0] = '\0';
     v->skin = 0;
-    v->ota_sent[0] = '\0';
     memset(&g_remote_batteries[i], 0, sizeof(g_remote_batteries[i]));
     char path[160];
     battery_cache_path(slot, path, sizeof(path));
@@ -241,7 +239,6 @@ static uint8_t s_slot_of_pipe[MAX_PAIRED_REMOTES + 1]; /* [pipe] = slot */
 static pthread_mutex_t s_slot_map_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint8_t s_pair_target;            /* 0: no chosen slot */
 static uint64_t s_pair_target_until_ms;  /* the chosen slot is dropped after this */
-static bool s_pair_success_seen;         /* the CC2544 reported this pairing already */
 
 /* s_slot_map_lock held */
 static void slot_map_set_locked(const uint8_t *pipes) {
@@ -289,15 +286,6 @@ void rf_slot_map_load(void) {
     pthread_mutex_unlock(&s_slot_map_lock);
     for (int s = 1; s <= MAX_PAIRED_REMOTES; s++)
         if (pipes[s - 1] != s) printf("[*] Slot %d is CC2544 pipe %d\n", s, pipes[s - 1]);
-}
-
-bool rf_image_runs_on(const char *platform, uint16_t caps) {
-    return strcmp(platform, "v4-time64") != 0 || (caps & RF_CAP_TIME64_KERNEL);
-}
-
-bool rf_remote_can_run_image(uint8_t slot) {
-    if (slot < 1 || slot > MAX_PAIRED_REMOTES) return false;
-    return rf_image_runs_on(HARMONY_OTA_PLATFORM, g_remote_versions[slot - 1].caps);
 }
 
 /* A slot holds nothing worth a file: what rf_slot_forget() leaves */
@@ -411,7 +399,6 @@ void rf_slot_map_set_pair_target(uint8_t slot, bool new_window) {
     pthread_mutex_lock(&s_slot_map_lock);
     s_pair_target = (slot >= 1 && slot <= MAX_PAIRED_REMOTES) ? slot : 0;
     s_pair_target_until_ms = get_monotonic_ms() + 45000; /* the 30 s window and the table reply */
-    s_pair_success_seen = false;
     if (new_window) {
         /* a pipe whose slot holds a remote counts too: the choice must not depend on a complete
          * table read (a missed reply made an existing remote look new) */
@@ -427,17 +414,7 @@ void rf_slot_map_note_pair_success(void) {
     if (s_pair_target) {
         s_pair_target_until_ms = get_monotonic_ms() + 15000;
     }
-    s_pair_success_seen = true;
     pthread_mutex_unlock(&s_slot_map_lock);
-}
-
-bool rf_slot_map_awaits_pair_success(void) {
-    pthread_mutex_lock(&s_slot_map_lock);
-    if (s_pair_target && get_monotonic_ms() > s_pair_target_until_ms)
-        s_pair_target = 0;
-    bool awaits = (s_pair_target != 0) && !s_pair_success_seen;
-    pthread_mutex_unlock(&s_slot_map_lock);
-    return awaits;
 }
 
 uint8_t rf_slot_map_claim_pipe(uint8_t pipe, bool from_pipe_table) {
@@ -474,8 +451,8 @@ uint8_t rf_slot_map_claim_pipe(uint8_t pipe, bool from_pipe_table) {
         }
     }
     pthread_mutex_unlock(&s_slot_map_lock);
-    /* the flash write after the unlock: every frame in and out takes this lock, and a JFFS2
-     * write can take seconds */
+    /* the flash write after the unlock: every frame in and out takes this lock, and a waiter
+     * spins (no futex on the Hub) */
     if (moved_to) {
         rf_slot_move_state(old_slot, moved_to);
         if (atomic_file_write_str(g_rf_slot_map_path, text) != 0)
@@ -594,7 +571,6 @@ static const juniper_product_t k_juniper[] = {
     { RF_SKIN_ULTIMATE_HOME_B, "ultimate_home", "Harmony Ultimate Home" },
     { RF_SKIN_ELITE,           "elite",         "Harmony Elite" },
     { RF_SKIN_950,             "950",           "Harmony 950" },
-    { RF_SKIN_PRO_2400,        "pro_2400",      "Harmony Pro 2400 Remote" },
 };
 
 const char *rf_model_id_for(remote_model_t family, uint16_t equad_id, uint8_t skin) {
@@ -855,28 +831,20 @@ int http_post_local(int port, const char *endpoint, const char *json_body) {
 int rf_state_version_json(int slot, char *buf, size_t len) {
     if (slot < 1 || slot > MAX_PAIRED_REMOTES || !buf) return -1;
     const remote_version_t *v = &g_remote_versions[slot - 1];
-    const paired_remote_t *p = &g_paired_remotes[slot - 1];
     int n;
-    char extra[128] = "";
+    char extra[80] = "";
     if (v->remote_id[0]) snprintf(extra, sizeof(extra), ",\"remote_id\":\"%s\"", v->remote_id);
     if (v->skin) {
         size_t el = strlen(extra);
         snprintf(extra + el, sizeof(extra) - el, ",\"skin\":%u", (unsigned)v->skin);
     }
-    char sent[56] = "";
-    if (v->ota_sent[0]) snprintf(sent, sizeof(sent), ",\"ota_sent\":\"%s\"", v->ota_sent);
-    if (p->rf_addr[0] || p->rf_addr[1] || p->rf_addr[2] || p->rf_addr[3]) {
-        size_t el = strlen(extra);
-        snprintf(extra + el, sizeof(extra) - el, ",\"rf_address\":\"%02X%02X%02X%02X\"",
-                 p->rf_addr[0], p->rf_addr[1], p->rf_addr[2], p->rf_addr[3]);
-    }
-    n = snprintf(buf, len, "{\"slot\":%d,\"version\":\"%s\",\"config_version\":%d,\"caps\":%d%s%s,\"timestamp\":%ld}\n",
-                 slot, v->sw_version, v->config_version, v->caps, extra, sent, (long)time(NULL));
+    n = snprintf(buf, len, "{\"slot\":%d,\"version\":\"%s\",\"config_version\":%d,\"caps\":%d,\"caps2\":%d%s,\"timestamp\":%ld}\n",
+                 slot, v->sw_version, v->config_version, v->caps, v->caps2, extra, (long)time(NULL));
     return (n > 0 && (size_t)n < len) ? n : -1;
 }
 
 void rf_state_save_version_file(int slot) {
-    char buf[320];
+    char buf[256];
     if (rf_state_version_json(slot, buf, sizeof(buf)) < 0) return;
     /* synced temporary file renamed over the old one (atomic_file.h): a power cut or a full
      * flash during the write must not leave an empty or cut file */
@@ -896,80 +864,29 @@ void rf_state_note_config_pushed(int slot, int config_ver) {
     rf_state_save_version_file(slot);
 }
 
-void rf_state_note_ota_sent(int slot, const char *version) {
-    if (slot < 1 || slot > MAX_PAIRED_REMOTES) return;
-    remote_version_t *v = &g_remote_versions[slot - 1];
-    const char *nv = version ? version : "";
-    if (strspn(nv, "0123456789.") != strlen(nv) || strlen(nv) >= sizeof(v->ota_sent)) nv = "";
-    if (strcmp(v->ota_sent, nv) == 0) return;
-    snprintf(v->ota_sent, sizeof(v->ota_sent), "%s", nv);
-    rf_state_save_version_file(slot);
-}
-
-/* "4.0.0.57" and the report "4.0.0": the same first three fields */
-static int same_base(const char *full, const char *reported) {
-    size_t n = 0;
-    int dots = 0;
-    for (; full[n]; n++) if (full[n] == '.' && ++dots == 3) break;
-    return strlen(reported) == n && strncmp(full, reported, n) == 0;
-}
-
-const char *rf_state_remote_version_full(int slot) {
-    if (slot < 1 || slot > MAX_PAIRED_REMOTES) return "unknown";
-    remote_version_t *v = &g_remote_versions[slot - 1];
-    return v->ota_sent[0] && same_base(v->ota_sent, v->sw_version) ? v->ota_sent : v->sw_version;
-}
-
-bool rf_remote_needs_usb_update(uint8_t slot) {
-    if (slot < 1 || slot > MAX_PAIRED_REMOTES) return false;
-    const char *rv = rf_state_remote_version_full(slot);
-    if (!rv || rv[0] < '0' || rv[0] > '9') return false; /* "unknown" */
-    return harmony_version_compare(rv, RF_REMOTE_OTA_MIN_VERSION) < 0;
-}
-
-/* rf_sync.c has the real one (it reads the Hub's remote image version). This one is for tests
- * that build the RF status without rf_sync.c: nothing is offered there. */
-__attribute__((weak)) bool rf_remote_ota_available(uint8_t slot) {
-    (void)slot;
-    return false;
-}
-
 void rf_state_load_version_file(int slot) {
     if (slot < 1 || slot > MAX_PAIRED_REMOTES) return;
     char vpath[64];
     snprintf(vpath, sizeof(vpath), "%s/remote_slot%d_version.json", g_rf_version_dir, slot);
     FILE *fv = fopen(vpath, "r");
     if (!fv) return;
-    char vbuf[320] = {0};
+    char vbuf[256] = {0};
     if (fread(vbuf, 1, sizeof(vbuf) - 1, fv) > 0) {
         cJSON *vroot = cJSON_Parse(vbuf);
         if (vroot) {
             remote_version_t *v = &g_remote_versions[slot - 1];
-            paired_remote_t *p = &g_paired_remotes[slot - 1];
             cJSON *jv = cJSON_GetObjectItem(vroot, "version");
             cJSON *jcv = cJSON_GetObjectItem(vroot, "config_version");
             cJSON *jcaps = cJSON_GetObjectItem(vroot, "caps");
+            cJSON *jcaps2 = cJSON_GetObjectItem(vroot, "caps2");
+            v->caps2 = cJSON_IsNumber(jcaps2) ? ((uint8_t)jcaps2->valueint & RF_CAP2_BUTTON_LABELS) : 0;
             cJSON *jid = cJSON_GetObjectItem(vroot, "remote_id");
             cJSON *jskin = cJSON_GetObjectItem(vroot, "skin");
-            cJSON *jaddr = cJSON_GetObjectItem(vroot, "rf_address");
-            cJSON *jsent = cJSON_GetObjectItem(vroot, "ota_sent");
-            if (cJSON_IsString(jsent) && strspn(jsent->valuestring, "0123456789.") == strlen(jsent->valuestring))
-                snprintf(v->ota_sent, sizeof(v->ota_sent), "%s", jsent->valuestring);
             if (cJSON_IsNumber(jskin) && jskin->valueint > 0 && jskin->valueint < 256) v->skin = (uint8_t)jskin->valueint;
-            if (cJSON_IsNumber(jcaps)) v->caps = (uint16_t)jcaps->valueint;
+            if (cJSON_IsNumber(jcaps)) v->caps = (uint8_t)jcaps->valueint;
             if (jv && cJSON_IsString(jv) && jv->valuestring) snprintf(v->sw_version, sizeof(v->sw_version), "%s", jv->valuestring);
             if (jcv && cJSON_IsNumber(jcv)) v->config_version = (uint8_t)jcv->valueint;
             if (jid && cJSON_IsString(jid) && jid->valuestring) snprintf(v->remote_id, sizeof(v->remote_id), "%s", jid->valuestring);
-            if (jaddr && cJSON_IsString(jaddr) && jaddr->valuestring && strlen(jaddr->valuestring) == 8) {
-                unsigned int a0, a1, a2, a3;
-                if (sscanf(jaddr->valuestring, "%02x%02x%02x%02x", &a0, &a1, &a2, &a3) == 4 ||
-                    sscanf(jaddr->valuestring, "%02X%02X%02X%02X", &a0, &a1, &a2, &a3) == 4) {
-                    p->rf_addr[0] = (uint8_t)a0; p->rf_addr[1] = (uint8_t)a1;
-                    p->rf_addr[2] = (uint8_t)a2; p->rf_addr[3] = (uint8_t)a3;
-                    p->active = true;
-                    if (slot == 1) memcpy(g_paired_addr, p->rf_addr, 4);
-                }
-            }
             cJSON_Delete(vroot);
         }
     }

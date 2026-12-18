@@ -3,22 +3,6 @@ import { t, tf } from '../i18n.js';
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-// Test Live answers once the Hub has sent every step: the client waits for their delays (the Hub
-// waits at most 3 s per step) and holds (at most 10 s) on top of the usual 12 s
-export function testSequenceTimeoutMs(steps) {
-  let ms = 12000;
-  try {
-    const arr = Array.isArray(steps) ? steps : JSON.parse(String(steps));
-    if (Array.isArray(arr)) {
-      for (const s of arr) {
-        ms += 100 + Math.min(Math.max(Number(s && s.delay) || 0, 0), 3000) +
-          Math.min(Math.max(Number(s && s.hold) || 0, 0), 10000);
-      }
-    }
-  } catch (_) { /* not JSON: the usual timeout */ }
-  return ms;
-}
-
 // One step per line: TEXT <words>, KEY <name>, WAIT <ms> (0..10000). Blank lines and lines
 // starting with # are skipped; anything else is an error naming the line.
 export function parseBtScript(script) {
@@ -109,7 +93,6 @@ export class HarmonyClientActivitiesDevices extends HarmonyClientCore {
         hasHttpToken: Boolean(dev.hasHttpToken),
         ...(isCombined ? {
           transports: Array.isArray(dev.transports) && dev.transports.length ? dev.transports : ['ir'],
-          plugins: (dev.plugins && typeof dev.plugins === 'object') ? dev.plugins : (dev.plugin ? { [dev.plugin]: dev.config || {} } : {}),
           http: dev.http || null,
           tcp: dev.tcp || null,
           mqttEnabled: false
@@ -159,7 +142,6 @@ export class HarmonyClientActivitiesDevices extends HarmonyClientCore {
         deviceId: String(s.deviceId || '0'),
         command: s.command || '',
         delay: Number(s.delay !== undefined ? s.delay : 0),
-        ...(Number(s.hold) > 0 ? { hold: Number(s.hold) } : {}),
         order: s.order !== undefined ? s.order : idx
       }));
       const normStop = (a.stopSequence || []).map((s, idx) => ({
@@ -168,7 +150,6 @@ export class HarmonyClientActivitiesDevices extends HarmonyClientCore {
         deviceId: String(s.deviceId || '0'),
         command: s.command || '',
         delay: Number(s.delay !== undefined ? s.delay : 0),
-        ...(Number(s.hold) > 0 ? { hold: Number(s.hold) } : {}),
         order: s.order !== undefined ? s.order : idx
       }));
       const devIds = Array.isArray(a.deviceIds) ? a.deviceIds.map(String).filter(Boolean) : [];
@@ -229,15 +210,6 @@ export class HarmonyClientActivitiesDevices extends HarmonyClientCore {
     return this.postJson('/api/activity-stop', {});
   }
 
-  /* Activity sleep timer (issue #338): the state, a start (minutes 1..240) or a cancel (0) */
-  async getSleepTimer() {
-    return this.request('/api/sleep-timer');
-  }
-
-  async setSleepTimer(minutes) {
-    return this.postJson('/api/sleep-timer', { minutes: Number(minutes) || 0 });
-  }
-
   async cancelActivity() {
     if (this.isWsConnected()) {
       try {
@@ -257,10 +229,7 @@ export class HarmonyClientActivitiesDevices extends HarmonyClientCore {
   }
 
   async testActivitySequence(steps) {
-    // JSON text: the Hub reads a sequence sent as text as JSON when it starts with [
-    const text = typeof steps === 'string' ? steps : JSON.stringify(steps);
-    return this.postJson('/api/activity-test-sequence', { steps: text },
-      { timeout: testSequenceTimeoutMs(steps) });
+    return this.postJson('/api/activity-test-sequence', { steps: String(steps) });
   }
 
   /* Device Control & Commands */
@@ -280,18 +249,14 @@ export class HarmonyClientActivitiesDevices extends HarmonyClientCore {
      the key down until then. opts.live: a person's press on a remote view; the Hub drops it
      when it would go out late instead of sending it late. */
   async sendCommand(deviceId, command, action = 'tap', opts = {}) {
-    const extra = {};
-    if (opts && opts.live) extra.live = true;
-    if (opts && opts.commandId) extra.commandId = String(opts.commandId);
-    if (opts && opts.transport) extra.transport = String(opts.transport);
-    if (opts && opts.plugin) extra.plugin = String(opts.plugin);
+    const live = opts && opts.live ? { live: true } : {};
     if (this.isWsConnected()) {
       try {
         const res = await this.sendWsCommand('send_command', {
           deviceId: String(deviceId),
           command: String(command),
           cmdAction: String(action),
-          ...extra
+          ...live
         });
         if (res && res.ok === false) {
           throw new Error(res.error || 'WS send_command failed');
@@ -308,7 +273,7 @@ export class HarmonyClientActivitiesDevices extends HarmonyClientCore {
       deviceId: String(deviceId),
       command: String(command),
       action: String(action),
-      ...extra
+      ...live
     });
   }
 
@@ -381,17 +346,14 @@ export class HarmonyClientActivitiesDevices extends HarmonyClientCore {
     return this.request('/api/bt-status');
   }
 
-  /* profile: 'keyboard' (default) or 'ps3' (the Hub pairs as the PS3's BD Remote Control);
-     pages: what a keyboard host gets, of 'keyboard', 'media', 'mouse' (omitted: every page) */
-  async setBtPairing(enable, name = '', targetDev = '', profile = 'keyboard', pages = null) {
-    const body = {
+  /* profile: 'keyboard' (default) or 'ps3' (the Hub pairs as the PS3's BD Remote Control) */
+  async setBtPairing(enable, name = '', targetDev = '', profile = 'keyboard') {
+    return this.postJson('/api/bt-pairing', {
       enable: enable ? 1 : 0,
       name: name || 'Harmony Keyboard',
       targetDev: targetDev || '',
       profile: profile || 'keyboard'
-    };
-    if (Array.isArray(pages) && profile !== 'ps3') body.pages = pages;
-    return this.postJson('/api/bt-pairing', body);
+    });
   }
 
   /* The code a host shows while it pairs (bt-status pin.state "waiting"), or cancel it */
@@ -403,11 +365,8 @@ export class HarmonyClientActivitiesDevices extends HarmonyClientCore {
     return this.postJson('/api/bt-pairing-pin', { cancel: true });
   }
 
-  /* pages (optional): what this keyboard host gets from now on (see setBtPairing) */
-  async connectBt(bdaddr, pages = null) {
-    const body = { bdaddr };
-    if (Array.isArray(pages)) body.pages = pages;
-    return this.postJson('/api/bt-connect', body);
+  async connectBt(bdaddr) {
+    return this.postJson('/api/bt-connect', { bdaddr });
   }
 
   async disconnectBt(bdaddr = '') {

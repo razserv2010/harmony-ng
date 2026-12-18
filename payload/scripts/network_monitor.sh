@@ -10,7 +10,6 @@ run_monitor() {
   no_gw_count=0
   ping_check_cycle=0
   gw_seen=0
-  _conf_mtime=""
 
   # Cache initial working gateway on startup
   get_current_gw >/dev/null 2>&1
@@ -20,11 +19,7 @@ run_monitor() {
 
   while true; do
     sleep 3
-    _m=$(stat -c %Y "$CONF" 2>/dev/null || echo 0)
-    if [ "$_m" != "$_conf_mtime" ]; then
-      load_config
-      _conf_mtime="$_m"
-    fi
+    load_config
 
     cur_eth=""
     [ "$ETH_ENABLED" = "1" ] && cur_eth=$(find_eth_interface)
@@ -67,7 +62,7 @@ run_monitor() {
           *)
             target_ip="${ETH_IP:-$canonical_ip}"
             if [ -n "$target_ip" ]; then
-              migrate_to_ethernet "$cur_eth" "$target_ip" "$(effective_netmask "$cur_eth")" "$ETH_GATEWAY"
+              migrate_to_ethernet "$cur_eth" "$target_ip" "${ETH_NETMASK:-255.255.255.0}" "$ETH_GATEWAY"
             else
               # Pure DHCP mode
               udhcpc -i "$cur_eth" -p /var/run/udhcpc.$cur_eth.pid -b -t 5 -T 3 >> "$LOG" 2>&1
@@ -93,7 +88,7 @@ run_monitor() {
           "$cur_eth:ethernet:"*)
             target_ip="${ETH_IP:-$canonical_ip}"
             if [ -n "$target_ip" ]; then
-              migrate_to_wifi "$cur_eth" "$target_ip" "$(effective_netmask "$cur_eth")" "$ETH_GATEWAY"
+              migrate_to_wifi "$cur_eth" "$target_ip" "${ETH_NETMASK:-255.255.255.0}" "$ETH_GATEWAY"
             else
               ensure_wifi
               echo "ath0:wifi-fallback:" > "$STATE_FILE"
@@ -106,7 +101,7 @@ run_monitor() {
               cur_wifi_ip=$(ifconfig ath0 2>/dev/null | grep 'inet addr' | awk -F: '{print $2}' | awk '{print $1}')
               if [ "$cur_wifi_ip" != "$target_ip" ]; then
                 log "Ethernet carrier 0: migrating ath0 ($cur_wifi_ip) to fallback IP $target_ip..."
-                migrate_to_wifi "$cur_eth" "$target_ip" "$(effective_netmask "$cur_eth")" "$ETH_GATEWAY"
+                migrate_to_wifi "$cur_eth" "$target_ip" "${ETH_NETMASK:-255.255.255.0}" "$ETH_GATEWAY"
               fi
             fi
             # Wi-Fi active: verify default gateway route is present

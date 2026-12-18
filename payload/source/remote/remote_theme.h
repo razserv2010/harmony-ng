@@ -50,12 +50,6 @@ typedef struct {
     theme_palette_t pal;
     const font_aa_t *font_main;
     const font_aa_t *font_title;
-    const font_aa_t *font_main_base;
-    const font_aa_t *font_title_base;
-    const font_aa_t *font_main_large;
-    const font_aa_t *font_main_xlarge;
-    const font_aa_t *font_title_large;
-    const font_aa_t *font_title_xlarge;
     theme_layout_t layout;
     char wallpaper[96];        /* remote path of the wallpaper; empty: Classic's; "none": pal.bg */
     uint8_t line_art[3];       /* RGB the dark pixels of stock line art are drawn in: near-white on
@@ -69,12 +63,11 @@ extern theme_t g_theme;
    the wallpaper depend on the theme. */
 void theme_load(const char *name);
 
-/* Scales the loaded theme fonts for Normal (0), Large (1), Extra-Large (2) display. */
-void theme_apply_font_size(int font_size);
-
 /* The name of the theme after the current one: Classic, then the themes in THEME_DIR in
    name order */
 void theme_next_name(char *out, size_t len);
+void theme_next_after(const char *current, char *out, size_t len);
+bool theme_available(const char *name);
 
 /* The theme's icon for an activity keyword: <dir>/icons/<keyword>_small.png, with a large
    version beside it as <keyword>.png. False when the theme has none (Classic draws it). */

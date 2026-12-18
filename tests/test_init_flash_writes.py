@@ -28,7 +28,7 @@ def block() -> str:
     h = text.find("write_if_changed() {")
     helpers = text[h: text.index('echo "$(date) harmony init start')] if h >= 0 else ""
     start = text.index("# 3. Shell Profile")
-    end = text.index("# 5. Network Time Sync")
+    end = text.index("# 4. Disable")
     return helpers + text[start:end]
 
 
@@ -59,6 +59,8 @@ class InitFlashWrites(unittest.TestCase):
             r / "root" / ".profile",
             r / "home" / "root" / ".profile",
             r / "usr" / "sbin" / "dropbear",
+            r / "data" / "harmony" / "bin" / "sync",
+            r / "cache" / "bin" / "sync",
             r / "data" / "harmony" / "bin" / "safe_reboot.sh",
         ]
 
@@ -77,9 +79,7 @@ class InitFlashWrites(unittest.TestCase):
         for p in self.paths:
             self.assertTrue(os.path.lexists(p), p)
         self.assertFalse((self.root / "usr" / "sbin" / "dropbear").is_symlink())
-        dropbear_text = (self.root / "usr" / "sbin" / "dropbear").read_text()
-        self.assertIn('_auth_flags="-s -g"', dropbear_text)
-        self.assertIn("$_auth_flags -K 300", dropbear_text)
+        self.assertIn("-s -g -K 300", (self.root / "usr" / "sbin" / "dropbear").read_text())
         self.assertEqual((self.root / "usr" / "sbin" / "dropbear").stat().st_mode & 0o777, 0o755)
         self.assertEqual((self.root / "root" / ".profile").stat().st_mode & 0o777, 0o644)
         before = self.state()

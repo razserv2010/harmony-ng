@@ -194,7 +194,7 @@ export class HarmonyClientCore {
     }
   }
 
-  async postForm(path, data = {}, extraOpts = {}) {
+  async postForm(path, data = {}) {
     const params = new URLSearchParams();
     for (const [k, v] of Object.entries(data)) {
       if (v !== undefined && v !== null) {
@@ -208,8 +208,7 @@ export class HarmonyClientCore {
         'Accept': 'application/json, text/plain, */*',
         'X-Requested-With': 'XMLHttpRequest'
       },
-      body: params.toString(),
-      ...extraOpts
+      body: params.toString()
     });
   }
 

@@ -19,6 +19,8 @@ static inline int rf_create_thread(pthread_t *th, size_t stack_size, void *(*sta
 }
 
 #define RFSPI_DEV          "/dev/rfspi"
+#define RFFW_DEV           "/dev/rffw"
+#define CC2544_FW          "/lib/firmware/cc2544.bin"
 #define DAEMON_PORT        8089
 #define WEBUI_PORT         8089
 #ifndef RF_API_PORT
@@ -29,11 +31,9 @@ static inline int rf_create_thread(pthread_t *th, size_t stack_size, void *(*sta
 #include "remote_slots.h"
 #define MAX_PAIRED_REMOTES REMOTE_SLOT_MAX
 
-/* The scale of hub_log.h: 0 errors and warnings, 1 default, 2 developer (a line per key), 3 debug */
 #define LOG_LEVEL_ERR   0
-#define LOG_LEVEL_WARN  0
-#define LOG_LEVEL_INFO  1
-#define LOG_LEVEL_DEV   2
+#define LOG_LEVEL_WARN  1
+#define LOG_LEVEL_INFO  2
 #define LOG_LEVEL_DEBUG 3
 
 extern int g_log_level;
@@ -69,7 +69,6 @@ typedef enum {
 #define RF_SKIN_ULTIMATE_HOME_B 0x6C
 #define RF_SKIN_ELITE           0x6F
 #define RF_SKIN_950             0x70
-#define RF_SKIN_PRO_2400        0x74
 
 typedef struct {
     uint8_t slot;
@@ -98,15 +97,11 @@ typedef struct {
 typedef struct {
     char sw_version[32];
     uint8_t config_version;
-    uint16_t caps;            /* RF_CAP_* from the remote's VERSION_REPORT (payload[4], and payload[5] the high byte) */
+    uint8_t caps2;            /* extended capabilities in VERSION_REPORT payload[5] */
+    uint8_t caps;             /* RF_CAP_* from the remote's VERSION_REPORT */
     uint64_t last_report_ms;
     char remote_id[32];       /* factory unit id from RF_MSG_UNIT_ID; empty until reported */
     uint8_t skin;             /* skin id from RF_MSG_UNIT_ID; 0 until reported */
-    char ota_sent[32];        /* the full version of the last image the RF update sent and the
-                               * remote installed ("" = none). The remote reports three fields
-                               * only: while its report equals this version's first three, this
-                               * is the version it runs (a development build has a fourth field);
-                               * another report drops it (the remote was changed over USB). */
 } remote_version_t;
 
 /* RF traffic with one remote since hub_rf started, for diagnosing the link */
@@ -132,7 +127,7 @@ typedef struct {
     uint16_t total_chunks;
     uint16_t sent_chunks;
     int status_code; /* 0=idle, 1=running, 2=complete, -1=error */
-    char error_msg[192];   /* the whole needs_kernel6 text fits */
+    char error_msg[64];
 } rf_ota_state_t;
 
 /* Globals */
@@ -157,11 +152,6 @@ extern remote_link_stats_t g_remote_link[MAX_PAIRED_REMOTES];
 extern paired_remote_t g_paired_remotes[MAX_PAIRED_REMOTES];
 /* True while any slot holds a paired remote */
 bool rf_any_slot_active(void);
-/* The Hub's remote image (built for the Hub's own platform, ota_source.h) runs on the remote in
- * this slot: a "v4-time64" image only on a remote that reports RF_CAP_TIME64_KERNEL (a stock
- * 2.6.37 kernel has no 64-bit time system calls: the image would not start there) */
-bool rf_image_runs_on(const char *platform, uint16_t caps);
-bool rf_remote_can_run_image(uint8_t slot);
 extern rf_ota_state_t g_rf_ota;
 extern pthread_mutex_t g_ota_lock;
 extern int g_debug_logging;
@@ -226,9 +216,6 @@ void rf_slot_map_note_table(uint8_t pipe, bool has_remote);
 /* The CC2544 reported a completed pairing: the chosen slot is kept 15 s more for the pipe-table
  * reply that decides (a frame never moves a pipe) */
 void rf_slot_map_note_pair_success(void);
-/* True while a chosen slot is pending and the CC2544 has not reported its pairing yet: a later
- * 4A 00 00 (the close lock answer) is not a second pairing */
-bool rf_slot_map_awaits_pair_success(void);
 /* A pipe shows a remote (from_pipe_table: its EquadID reply; else a frame from it). While a
  * pairing into a chosen slot is pending, a pipe-table reply for a pipe that held no remote when
  * the window opened moves that pipe to the chosen slot; a frame only maps. Returns the slot. */
@@ -253,20 +240,6 @@ int http_post_local(int port, const char *endpoint, const char *json_body);
  * capabilities and unit id, read back at start. Written only when something changed. */
 int rf_state_version_json(int slot, char *buf, size_t len);
 void rf_state_save_version_file(int slot);
-/* After a good RF update: the full version sent ("" when it was not verified against the Hub's
- * version, a staged image without a manifest), kept in remote_slot<N>_version.json */
-void rf_state_note_ota_sent(int slot, const char *version);
-/* The version the remote in slot (1..) runs: the version sent while the remote's three-field
- * report matches it, else the report */
-const char *rf_state_remote_version_full(int slot);
-/* Whether the Hub's remote image is offered to the remote in slot (1..): rf_sync.c (newer, or
- * different when either side is a development build); a weak default answers no */
-bool rf_remote_ota_available(uint8_t slot);
-/* The remote in slot runs a remote_ui older than 2.4.0 (RF_REMOTE_OTA_MIN_VERSION): its RF
- * installer looks only for "elite_ui" in the package, which no longer has it, so it is updated
- * once over USB (remote/deploy_remote.py). False while its version is unknown. */
-#define RF_REMOTE_OTA_MIN_VERSION "2.4.0"
-bool rf_remote_needs_usb_update(uint8_t slot);
 void rf_state_load_version_file(int slot);
 /* Records a delivered config push in the version file (keeps remote_id and skin) */
 void rf_state_note_config_pushed(int slot, int config_ver);

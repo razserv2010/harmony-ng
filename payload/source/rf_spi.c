@@ -9,7 +9,6 @@
 #include <unistd.h>
 #include <errno.h>
 #include <pthread.h>
-#include "mono_cond.h"
 #include <poll.h>
 #include <sys/time.h>
 #include <time.h>
@@ -22,7 +21,8 @@ __thread uint8_t g_ack_payload[25] = {0};
 /* One ACKed send at a time: the frame waited for is described by one slot and one sequence
  * number, and several threads send ACKed frames (config push, icon push, settings, sleep, wake,
  * Help, OTA). Set (under g_ack_mutex) from before the pending number is set until the result is
- * copied; a second sender waits on g_ack_free until it is clear. */
+ * copied. Not a mutex held over the wait: on the Hub (no futex) a thread blocked on a held mutex
+ * spins, so a second sender sleeps in short steps until the flag is clear. */
 static int g_acked_tx_busy = 0;
 static uint8_t g_pending_ack_seq = 0;
 static uint8_t g_pending_ack_slot = 0;
@@ -30,18 +30,37 @@ static int g_ack_received = 0;
 static int g_ack_result_status = 0;
 static uint8_t g_ack_result_payload[25];
 static pthread_mutex_t g_ack_mutex = PTHREAD_MUTEX_INITIALIZER;
-/* g_ack_cv: the receive thread set g_ack_received (CLOCK_MONOTONIC, for the timed wait);
- * g_ack_free: g_acked_tx_busy was cleared */
-static pthread_cond_t g_ack_cv;
-static pthread_cond_t g_ack_free = PTHREAD_COND_INITIALIZER;
-static pthread_once_t g_ack_once = PTHREAD_ONCE_INIT;
-
-static void ack_cv_init(void) {
-    mono_cond_init(&g_ack_cv);
-}
+/* The Hub's kernel has no futex system call, so pthread_cond_timedwait() returns at once there
+ * and a sender waiting for an ACK spun at full CPU for the whole wait. The receive thread
+ * writes a byte to this pipe instead, and the sender sleeps in poll() until it or the timeout
+ * comes. g_ack_received (under g_ack_mutex) stays the answer; the byte only wakes. */
+static int g_ack_pipe[2] = { -1, -1 };
 
 /* CC2544 NAKs in a row (logged; senders retry on their own ACK timeouts) */
 static int g_nak_count = 0;
+
+int flash_cc2544(void) {
+    int fin = open(CC2544_FW, O_RDONLY);
+    if (fin < 0) return -1;
+    int fout = open(RFFW_DEV, O_WRONLY);
+    if (fout < 0) { close(fin); return -1; }
+
+    char buf[1024];
+    ssize_t n, total = 0;
+    while ((n = read(fin, buf, sizeof(buf))) > 0) {
+        if (write(fout, buf, n) != n) {
+            close(fin);
+            close(fout);
+            return -1;
+        }
+        total += n;
+    }
+    close(fin);
+    close(fout);
+    printf("[+] Programmed %zd bytes into CC2544 firmware\n", total);
+    usleep(100000);
+    return 0;
+}
 
 int rf_write_cmd(const uint8_t *cmd, size_t len) {
     if (g_rf_fd < 0) return -1;
@@ -105,6 +124,25 @@ static int link_idx(uint8_t slot) {
     return (slot >= 1 && slot <= MAX_PAIRED_REMOTES) ? slot - 1 : -1;
 }
 
+/* g_ack_mutex held */
+static void ack_pipe_open_locked(void) {
+    if (g_ack_pipe[0] >= 0) return;
+    int fds[2];
+    if (pipe(fds) != 0) return;
+    for (int i = 0; i < 2; i++) {
+        fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK);
+        fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+    }
+    g_ack_pipe[0] = fds[0];
+    g_ack_pipe[1] = fds[1];
+}
+
+static void ack_pipe_drain(void) {
+    char buf[16];
+    if (g_ack_pipe[0] < 0) return;
+    while (read(g_ack_pipe[0], buf, sizeof(buf)) > 0) {}
+}
+
 int rf_send_frame_acked(rf_frame_t *frame, int timeout_ms) {
     /* A send of the same frame as this thread's last one to this remote is a retry. Kept per
      * thread: each sender resends only its own frames, and with one shared record another
@@ -119,15 +157,20 @@ int rf_send_frame_acked(rf_frame_t *frame, int timeout_ms) {
         s_last[li].valid = true;
     }
 
-    pthread_once(&g_ack_once, ack_cv_init);
     pthread_mutex_lock(&g_ack_mutex);
-    while (g_acked_tx_busy) pthread_cond_wait(&g_ack_free, &g_ack_mutex);
+    while (g_acked_tx_busy) {
+        pthread_mutex_unlock(&g_ack_mutex);
+        usleep(2000);
+        pthread_mutex_lock(&g_ack_mutex);
+    }
     g_acked_tx_busy = 1;
     /* the link counters change under g_ack_mutex: several threads send */
     if (li >= 0) {
         g_remote_link[li].acked_sent++;
         if (retry) g_remote_link[li].retries++;
     }
+    ack_pipe_open_locked();
+    ack_pipe_drain();   /* a byte from an earlier ACK must not end this wait */
     g_pending_ack_seq = frame->seq;
     /* the slot rf_send_frame() sends to */
     g_pending_ack_slot = frame->dev_slot ? (frame->dev_slot & 0x0F) : (g_remote_slot ? (g_remote_slot & 0x0F) : 0x01);
@@ -138,14 +181,27 @@ int rf_send_frame_acked(rf_frame_t *frame, int timeout_ms) {
         pthread_mutex_lock(&g_ack_mutex);
         g_pending_ack_slot = 0;
         g_acked_tx_busy = 0;
-        pthread_cond_signal(&g_ack_free);
         pthread_mutex_unlock(&g_ack_mutex);
         return -1;
     }
 
-    struct timespec deadline = mono_deadline(timeout_ms);
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
     pthread_mutex_lock(&g_ack_mutex);
-    while (!g_ack_received && pthread_cond_timedwait(&g_ack_cv, &g_ack_mutex, &deadline) != ETIMEDOUT) {}
+    while (!g_ack_received) {
+        struct timespec now;
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long elapsed = (long)(now.tv_sec - start.tv_sec) * 1000L + (now.tv_nsec - start.tv_nsec) / 1000000L;
+        if (elapsed >= timeout_ms) break;
+        pthread_mutex_unlock(&g_ack_mutex);
+        if (g_ack_pipe[0] >= 0) {
+            struct pollfd pfd = { g_ack_pipe[0], POLLIN, 0 };
+            if (poll(&pfd, 1, (int)(timeout_ms - elapsed)) > 0) ack_pipe_drain();
+        } else {
+            usleep(2000);   /* no pipe: check the flag every 2 ms */
+        }
+        pthread_mutex_lock(&g_ack_mutex);
+    }
     int ok = g_ack_received;
     g_ack_received = 0;
     g_pending_ack_slot = 0; /* nothing waits: a late ACK matches no one */
@@ -155,7 +211,6 @@ int rf_send_frame_acked(rf_frame_t *frame, int timeout_ms) {
         if (li >= 0) g_remote_link[li].acked_ok++;
     }
     g_acked_tx_busy = 0;
-    pthread_cond_signal(&g_ack_free);
     pthread_mutex_unlock(&g_ack_mutex);
     return ok ? 0 : -1;
 }
@@ -187,8 +242,10 @@ void rf_signal_ack_from(uint8_t slot, uint8_t seq, uint8_t status, const uint8_t
         } else {
             memset(g_ack_result_payload, 0, sizeof(g_ack_result_payload));
         }
-        pthread_once(&g_ack_once, ack_cv_init);
-        pthread_cond_signal(&g_ack_cv);
+        if (g_ack_pipe[1] >= 0) {
+            ssize_t w = write(g_ack_pipe[1], "a", 1);   /* full pipe: a wake is already pending */
+            (void)w;
+        }
     }
     pthread_mutex_unlock(&g_ack_mutex);
 }
@@ -197,52 +254,16 @@ void rf_signal_ack(uint8_t seq, uint8_t status, const uint8_t *payload) {
     rf_signal_ack_from(0, seq, status, payload);
 }
 
-void rf_query_fw_version(void) {
-    uint8_t pkt_ver[7] = {0x10, 0xFF, 0x81, 0xF1, 0x01, 0x00, 0x00};
-    rf_write_cmd(pkt_ver, sizeof(pkt_ver));
-}
-
 void query_paired_devices(void) {
     /* per slot: EquadID (0x20 + n), address (0x30 + n), name (0x40 + n); then the Hub's own address */
-    for (int n = 0; n <= MAX_PAIRED_REMOTES && g_running; n++) {
-        for (int k = 0; k < 3 && g_running; k++) {
+    for (int n = 0; n <= MAX_PAIRED_REMOTES; n++) {
+        for (int k = 0; k < 3; k++) {
             uint8_t pipe = (n < MAX_PAIRED_REMOTES) ? (uint8_t)(0x20 + 0x10 * k + n) : 0x03;
             uint8_t q[7] = {0x10, 0xFF, 0x83, 0xB5, pipe, 0x00, 0x00};
             rf_write_cmd(q, sizeof(q));
-            usleep(50000);
+            usleep(30000);
             if (n == MAX_PAIRED_REMOTES) break;
         }
-    }
-}
-
-static pthread_mutex_t g_paired_query_lock = PTHREAD_MUTEX_INITIALIZER;
-static int g_paired_query_active = 0;
-
-static void *query_paired_devices_worker(void *arg) {
-    (void)arg;
-    query_paired_devices();
-    pthread_mutex_lock(&g_paired_query_lock);
-    g_paired_query_active = 0;
-    pthread_mutex_unlock(&g_paired_query_lock);
-    return NULL;
-}
-
-void rf_request_paired_devices_query(void) {
-    pthread_mutex_lock(&g_paired_query_lock);
-    if (g_paired_query_active) {
-        pthread_mutex_unlock(&g_paired_query_lock);
-        return;
-    }
-    g_paired_query_active = 1;
-    pthread_mutex_unlock(&g_paired_query_lock);
-
-    pthread_t th;
-    if (rf_create_thread(&th, 64 * 1024, query_paired_devices_worker, NULL) == 0) {
-        pthread_detach(th);
-    } else {
-        pthread_mutex_lock(&g_paired_query_lock);
-        g_paired_query_active = 0;
-        pthread_mutex_unlock(&g_paired_query_lock);
     }
 }
 
@@ -265,34 +286,10 @@ static void handle_rf_packet(const uint8_t *raw, size_t len) {
         pkt[1] = rf_pipe_to_slot(pkt[1]);
     }
 
-    uint8_t active_slot = 0;
     if (pkt[0] == 0x20 && (pkt[1] & 0x0F) > 0 && (pkt[1] & 0x0F) <= MAX_PAIRED_REMOTES) {
-        active_slot = pkt[1] & 0x0F;
-        mark_remote_slot_active(active_slot);
+        mark_remote_slot_active(pkt[1] & 0x0F);
     } else if (pkt[0] == 0x12 && pkt[1] >= 1 && pkt[1] <= MAX_PAIRED_REMOTES) {
-        active_slot = pkt[1];
-        mark_remote_slot_active(active_slot);
-    }
-    if (active_slot >= 1 && active_slot <= MAX_PAIRED_REMOTES) {
-        paired_remote_t *pr = &g_paired_remotes[active_slot - 1];
-        bool need_addr = !pr->rf_addr[0] && !pr->rf_addr[1] && !pr->rf_addr[2] && !pr->rf_addr[3];
-        bool need_equad = !pr->equad_id;
-        if (need_addr || need_equad) {
-            static uint32_t s_last_info_req_ms = 0;
-            uint32_t now_ms = (uint32_t)get_monotonic_ms();
-            if (now_ms - s_last_info_req_ms > 2000) {
-                s_last_info_req_ms = now_ms;
-                uint8_t pipe = rf_slot_to_pipe(active_slot);
-                if (need_equad) {
-                    uint8_t q[7] = {0x10, 0xFF, 0x83, 0xB5, (uint8_t)(0x20 + pipe - 1), 0x00, 0x00};
-                    rf_write_cmd(q, sizeof(q));
-                }
-                if (need_addr) {
-                    uint8_t q[7] = {0x10, 0xFF, 0x83, 0xB5, (uint8_t)(0x30 + pipe - 1), 0x00, 0x00};
-                    rf_write_cmd(q, sizeof(q));
-                }
-            }
-        }
+        mark_remote_slot_active(pkt[1]);
     }
 
     if (g_debug_logging) {
@@ -421,24 +418,14 @@ static void handle_rf_packet(const uint8_t *raw, size_t len) {
         if (sub_id == 0x4A) {
             uint8_t pair_code = pkt[3];
             uint8_t pair_status = pkt[4];
-            /* 4A 00 00 is a pairing only while one is awaited; otherwise it answers a close lock
-             * (every hub_rf start sends one) and is logged at debug level only */
-            bool pair_done = (pair_code == 0x00 && pair_status == 0x00);
-            bool pair_awaited = pair_done && (g_pairing_mode || rf_slot_map_awaits_pair_success());
-            if (!pair_done || pair_awaited || g_debug_logging)
-                printf("[*] CC2544 Pairing event: code=0x%02X status=0x%02X (pkt: %02X %02X %02X %02X %02X %02X %02X)\n",
-                       pair_code, pair_status, pkt[0], pkt[1], pkt[2], pkt[3], pkt[4], pkt[5], pkt[6]);
-            if (pair_done) {
-                if (pair_awaited) {
-                    printf("[+] CC2544 Pairing SUCCESS! Remote paired to Hub!\n");
-                    rf_slot_map_note_pair_success();
-                    /* Query off rx_worker so 19x50 ms sleeps never stall /dev/rfspi reads */
-                    rf_request_paired_devices_query();
-                    /* the chosen slot stays until the table replies above are read */
-                    stop_pairing_after_success();
-                } else if (g_debug_logging) {
-                    printf("[*] CC2544 Pairing lock closed (no pairing active)\n");
-                }
+            printf("[*] CC2544 Pairing event: code=0x%02X status=0x%02X (pkt: %02X %02X %02X %02X %02X %02X %02X)\n",
+                   pair_code, pair_status, pkt[0], pkt[1], pkt[2], pkt[3], pkt[4], pkt[5], pkt[6]);
+            if (pair_code == 0x00 && pair_status == 0x00) {
+                printf("[+] CC2544 Pairing SUCCESS! Remote paired to Hub!\n");
+                rf_slot_map_note_pair_success();
+                query_paired_devices();
+                /* the chosen slot stays until the table replies above are read */
+                stop_pairing_after_success();
             } else if (pair_code >= 0x01 && pair_status == 0x00) {
                 printf("[+] CC2544 Pairing lock is OPEN (listening for remotes on slot=%d)...\n", pair_code);
             } else {
@@ -497,7 +484,6 @@ static void handle_rf_packet(const uint8_t *raw, size_t len) {
             if (pipe >= 0x30 && pipe <= 0x35) {
                 int sidx = rf_pipe_to_slot((uint8_t)(pipe - 0x30 + 1)) - 1;
                 if (sidx < MAX_PAIRED_REMOTES) {
-                    bool addr_changed = (memcmp(g_paired_remotes[sidx].rf_addr, &pkt[5], 4) != 0);
                     memcpy(g_paired_remotes[sidx].rf_addr, &pkt[5], 4);
                     bool has_addr = (pkt[5] != 0 || pkt[6] != 0 || pkt[7] != 0 || pkt[8] != 0);
                     g_paired_remotes[sidx].active = has_addr;
@@ -505,7 +491,6 @@ static void handle_rf_packet(const uint8_t *raw, size_t len) {
                     if (sidx == 0 && has_addr) memcpy(g_paired_addr, &pkt[5], 4);
                     printf("[+] Slot %d RF Address: %02X %02X %02X %02X (active=%d)\n",
                            sidx + 1, pkt[5], pkt[6], pkt[7], pkt[8], g_paired_remotes[sidx].active);
-                    if (has_addr && addr_changed) rf_state_save_version_file(sidx + 1);
                 }
                 return;
             }

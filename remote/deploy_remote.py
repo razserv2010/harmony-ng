@@ -15,6 +15,7 @@ import hashlib
 import io
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -36,37 +37,7 @@ THEMES_DIR = BIN_DIR / "themes"
 # stock BusyBox 1.13.4 lacks.
 DEPLOY_FILES = [BIN_DIR / b for b in ("busybox", "remote_ui", "remote_sync", "dropbear", "dropbearkey", "scp")] + \
                [SCRIPT_DIR / s for s in ("init.sh", "remote_watchdog.sh", "safe_reboot.sh", "factory_reset.sh")]
-REQUIRED_FILES = [BIN_DIR / "remote_ui", BIN_DIR / "remote_sync", BIN_DIR / "busybox"]
-# Static BusyBox of the 2017.05 toolchain (32-bit time_t): runs on the stock 2.6.37 kernel, which
-# has none of the 64-bit time system calls (statx, clock_gettime64) the build's binaries make.
-# tools/install_remote_kernel6.py switches a stock remote with it (md5sum, dd, ubiupdatevol).
-STOCK_BUSYBOX = BIN_DIR / "busybox_stock"
-STOCK_ONLY = False   # main(): the remote's kernel cannot run this runtime
-
-
-def runtime_platform() -> str:
-    """The platform the remote binaries were built for (bin/platform, build/compile_all.sh)"""
-    try:
-        return (BIN_DIR / "platform").read_text(encoding="utf-8").strip()
-    except OSError:
-        return ""
-
-
-def kernel_too_old(uname_r: str, platform: str) -> bool:
-    """The remote's kernel (uname -r) cannot run binaries of `platform`: v4-time64 (64-bit time_t)
-    needs release 5 or newer, and the stock 2.6.37 kernel has none of its system calls. A build
-    without a platform file counts as v4-time64. An unknown release fails closed for non-v4."""
-    if platform == "v4":
-        return False
-    try:
-        major = int(uname_r.strip().split(".")[0])
-    except ValueError:
-        return True
-    return major < 5
-
-
-def remote_name(src: pathlib.Path) -> str:
-    return "busybox" if src == STOCK_BUSYBOX else src.name
+REQUIRED_FILES = [BIN_DIR / "remote_ui", BIN_DIR / "remote_sync"]
 
 # Builds before the elite -> remote rename kept /data/elite_* (same steps as "init.sh migrate" and
 # remote_migrate.c). Run before the upload: the running binary is then moved to remote_ui, and the
@@ -172,19 +143,9 @@ def kb(n: int) -> int:
 
 
 def theme_dirs() -> list[pathlib.Path]:
-    if STOCK_ONLY:
-        return []   # no remote_ui to show them
     if not THEMES_DIR.is_dir():
         return []
     return sorted(p for p in THEMES_DIR.iterdir() if (p / "theme.json").is_file())
-
-
-def _theme_member(info: tarfile.TarInfo) -> tarfile.TarInfo:
-    """Use stable owner and permissions on every host, within USTAR's numeric limits."""
-    info.uid = info.gid = 0
-    info.uname = info.gname = "root"
-    info.mode = 0o755 if info.isdir() else 0o644
-    return info
 
 
 def probe_archive() -> bytes:
@@ -195,82 +156,40 @@ def probe_archive() -> bytes:
     return buf.getvalue()
 
 
-def create_theme_archive(theme: pathlib.Path) -> bytes:
-    """Package a theme using the USTAR format supported by the remote BusyBox tar."""
-    buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as archive:
-        archive.add(theme, arcname=".", filter=_theme_member)
-    return buf.getvalue()
-
-
-def ready_to_go(target: str, ssh_opts: list[str], scp_opts: list[str], remote_hashes: dict[str, str],
-                theme_archives: dict[pathlib.Path, bytes] | None = None) -> bool:
+def ready_to_go(target: str, ssh_opts: list[str], scp_opts: list[str], remote_hashes: dict[str, str]) -> bool:
     """Checks, before anything on the remote changes, that the deployment can finish: the local
-    files, theme archives, the remote's commands, a BusyBox with tar, and the space on /data."""
+    files, the remote's commands, a BusyBox with tar for the themes, and the space on /data."""
     problems: list[tuple[str, str]] = []  # what is wrong, what to do about it
     themes = theme_dirs()
-    if theme_archives is not None:
-        theme_archives.clear()
-
-    for theme in themes:
-        try:
-            archive = create_theme_archive(theme)
-        except (OSError, tarfile.TarError, ValueError) as e:
-            problems.append((f"Could not create an archive for theme {theme.name}: {e}",
-                             "Check that the theme files are readable and have paths supported by USTAR"))
-        else:
-            if theme_archives is not None:
-                theme_archives[theme] = archive
 
     for f in REQUIRED_FILES:
         if not f.is_file():
             problems.append((f"{f} is missing", "Build it with ./build/compile_all.sh remote"))
+    if themes and not shutil.which("tar"):
+        problems.append(("tar is not installed on this computer; it packs the themes", "Install tar"))
 
     # The BusyBox whose tar unpacks the themes: the local one when it will replace /data/busybox,
     # run from RAM so the check changes nothing on /data
-    local_bb = STOCK_BUSYBOX if STOCK_ONLY else BIN_DIR / "busybox"
+    local_bb = BIN_DIR / "busybox"
     staged = local_bb.is_file() and remote_hashes.get("/data/busybox") != get_file_md5(local_bb)
-    stage_failed = False
     if staged:
-        try:
-            res = ssh_hostkeys.stage_busybox(["ssh", *ssh_opts, target], local_bb, CHECK_BUSYBOX, timeout=120)
-            if res.returncode != 0:
-                stage_failed = True
-                problems.append((f"Copying {local_bb.name} to the remote's /tmp failed: {res.stderr.decode(errors='replace').strip()}",
-                                 "Check the USB connection and free space on /tmp"))
-        except (OSError, subprocess.TimeoutExpired) as e:
-            stage_failed = True
-            problems.append((f"Copying {local_bb.name} to the remote's /tmp failed: {e}",
-                             "Check the USB connection and free space on /tmp"))
-    if staged and not stage_failed:
-        bb = CHECK_BUSYBOX
-    elif "/data/busybox" in remote_hashes or not staged:
-        bb = "/data/busybox"
-    else:
-        bb = ""
+        res = run_cmd(["scp"] + scp_opts + [str(local_bb), f"{target}:{CHECK_BUSYBOX}"])
+        if res.returncode != 0:
+            problems.append((f"Copying {local_bb.name} to the remote's /tmp failed: {res.stderr.strip()}",
+                             "Check that the remote has scp (installed with dropbear by remote/setup_remote.py)"))
+    bb = CHECK_BUSYBOX if staged else "/data/busybox"
 
     # tar lists the probe archive from stdin; df's output follows its marker line
     probe = (
-        "export PATH=/data:$PATH; " +
-        (f"chmod 755 {bb} 2>/dev/null; " if (staged and not stage_failed) else "") +
+        (f"chmod 755 {bb} 2>/dev/null; " if staged else "") +
         "echo arch=$(uname -m); "
         f"for c in {' '.join(REMOTE_COMMANDS)}; do type $c >/dev/null 2>&1 || echo missing=$c; done; "
-        + (f"[ -x {bb} ] && {bb} tar -t 2>/dev/null | grep -q ready_to_go && echo tar=ok; " if bb else "")
-        + "echo df=; "
-        + (f"{bb} df -k /data 2>/dev/null || " if bb else "")
-        + "df -k /data 2>/dev/null; "
-        + f"rm -f {CHECK_BUSYBOX}"
+        f"[ -x {bb} ] && {bb} tar -t 2>/dev/null | grep -q ready_to_go && echo tar=ok; "
+        "echo df=; "
+        f"df -k /data 2>/dev/null || {bb} df -k /data 2>/dev/null; "
+        f"rm -f {CHECK_BUSYBOX}"
     )
-    try:
-        res = subprocess.run(["ssh"] + ssh_opts + [target, probe], input=probe_archive(), capture_output=True, timeout=30)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        problems.append((f"The check could not connect to the remote: {e}",
-                         "Check the USB connection and SSH key, then run the deployment again"))
-        print("[-] Not ready to go; nothing on the remote was changed:")
-        for what, fix in problems:
-            print(f"    - {what}")
-            print(f"      Fix: {fix}")
-        return False
+    res = subprocess.run(["ssh"] + ssh_opts + [target, probe], input=probe_archive(), capture_output=True)
     facts: dict[str, list[str]] = {}
     out = res.stdout.decode(errors="replace").splitlines()
     for i, line in enumerate(out):
@@ -291,7 +210,7 @@ def ready_to_go(target: str, ssh_opts: list[str], scp_opts: list[str], remote_ha
         hint = ("Install dropbear and its scp with remote/setup_remote.py" if c == "scp" else
                 "The remote's firmware lacks a command the deployment uses; report this with the remote's model")
         problems.append((f"The remote has no {c} command", hint))
-    if themes and "tar" not in facts and not stage_failed:
+    if themes and "tar" not in facts:
         if local_bb.is_file():
             problems.append((f"{local_bb} has no working tar applet; the themes cannot be unpacked",
                              "Rebuild it with ./build/build_busybox.sh arm"))
@@ -302,7 +221,7 @@ def ready_to_go(target: str, ssh_opts: list[str], scp_opts: list[str], remote_ha
     # Each changed file and each theme is written beside the old copy before it replaces it
     need_kb = 0
     for f in DEPLOY_FILES:
-        if f.is_file() and remote_hashes.get(f"/data/{remote_name(f)}") != get_file_md5(f):
+        if f.is_file() and remote_hashes.get(f"/data/{f.name}") != get_file_md5(f):
             need_kb += kb(f.stat().st_size) + FLASH_SLACK_KB
     for theme in themes:
         need_kb += sum(kb(p.stat().st_size) for p in theme.rglob("*") if p.is_file()) + FLASH_SLACK_KB
@@ -310,16 +229,15 @@ def ready_to_go(target: str, ssh_opts: list[str], scp_opts: list[str], remote_ha
     df = (facts.get("df") or [""])[0].split()
     avail_kb = int(df[-3]) if len(df) >= 10 and df[-3].isdigit() else None
     if avail_kb is None:
-        if not stage_failed:
-            problems.append(("The free space on the remote's /data cannot be measured (stock BusyBox lacks df)",
-                             "Build BusyBox with ./build/build_busybox.sh arm, which writes remote/bin/busybox"))
+        problems.append(("The free space on the remote's /data cannot be measured (stock BusyBox lacks df)",
+                         "Build BusyBox with ./build/build_busybox.sh arm, which writes remote/bin/busybox"))
     elif avail_kb < need_kb:
         problems.append((f"The remote's /data has {avail_kb} KB free and the deployment needs {need_kb} KB",
                          "Free space on /data, for example by removing themes from /data/themes that you do not use"))
 
     print("[*] Ready-to-go check:")
     print(f"    Remote: {arch or 'unknown'}, /data {avail_kb if avail_kb is not None else 'unknown'} KB free, "
-          f"{need_kb} KB needed; themes: {len(themes)}, unpacked with {'the new ' if (staged and not stage_failed) else ''}/data/busybox tar")
+          f"{need_kb} KB needed; themes: {len(themes)}, unpacked with {'the new ' if staged else ''}/data/busybox tar")
     if not problems:
         print("[+] Ready to go")
         return True
@@ -389,29 +307,6 @@ def main() -> None:
         sys.exit(1)
     print(f"[+] Remote system online: {probe.stdout.strip()}")
 
-    if not args.factory_reset:
-        global DEPLOY_FILES, REQUIRED_FILES, STOCK_ONLY
-        release = run_cmd(["ssh"] + ssh_opts + [target, "uname -r"]).stdout.strip()
-        if not release:
-            parts = probe.stdout.strip().split()
-            if len(parts) >= 3:
-                release = parts[2]
-        if kernel_too_old(release, runtime_platform()):
-            # remote_ui and remote_sync of this build would not run: install what the switch to
-            # the Linux 6.18 system needs (SSH tools, scripts, a BusyBox for this kernel)
-            if not STOCK_BUSYBOX.is_file():
-                print(f"[-] The remote runs kernel {release}, and this runtime (platform "
-                      f"{runtime_platform() or 'unknown'}) needs the Linux 6.18 system. {STOCK_BUSYBOX} is "
-                      "missing (TOOLCHAIN_VER=2017.05 ./build/build_busybox.sh arm). Nothing was changed.")
-                sys.exit(1)
-            STOCK_ONLY = True
-            skip = {"remote_ui", "remote_sync", "busybox"}
-            DEPLOY_FILES = [STOCK_BUSYBOX] + [f for f in DEPLOY_FILES if f.name not in skip]
-            REQUIRED_FILES = [STOCK_BUSYBOX]
-            print(f"[!] The remote runs the stock kernel {release}: this runtime is built for the Linux 6.18 "
-                  "system (64-bit time) and cannot run there. Installing the SSH tools, the scripts and a "
-                  "BusyBox for this kernel only (no remote_ui, remote_sync or themes).")
-
     if args.factory_reset:
         print("\n" + "!" * 60)
         print("  WARNING: REVERTING REMOTE TO FACTORY STOCK")
@@ -438,15 +333,8 @@ def main() -> None:
                      "echo factory-reset-steps-done >> /tmp/factory_reset.log && "
                      "{ (sleep 1; reboot -f) </dev/null >/dev/null 2>&1 & }); "
                      "cat /tmp/factory_reset.log; grep -q '^factory-reset-steps-done$' /tmp/factory_reset.log")
-        try:
-            res = ssh_hostkeys.run_with_input(["ssh", *ssh_opts, target, login_cmd], data, timeout=120)
-        except subprocess.TimeoutExpired as e:
-            err = (e.stderr or b"").decode(errors="replace").strip()
-            suffix = f": {err}" if err else ""
-            print(f"[-] The factory reset timed out after {e.timeout}s{suffix}")
-            print(f"    No answer within {e.timeout}s; the tool stopped waiting. The reset may still have finished: the remote then reboots by itself.")
-            print("    If it does not come back with the stock firmware and SSH refuses the key, power-cycle it.")
-            sys.exit(1)
+        res = subprocess.run(["ssh"] + ssh_opts + [target, login_cmd],
+                             input=data, capture_output=True, check=False)
         out = res.stdout.decode(errors="replace")
         for line in out.splitlines():
             if line.strip() and line.strip() != "factory-reset-steps-done":
@@ -475,8 +363,7 @@ def main() -> None:
                 remote_hashes[parts[1].strip()] = parts[0].strip().lower()
 
     scp_opts = ["-O"] + ssh_opts
-    theme_archives: dict[pathlib.Path, bytes] = {}
-    if not ready_to_go(target, ssh_opts, scp_opts, remote_hashes, theme_archives):
+    if not ready_to_go(target, ssh_opts, scp_opts, remote_hashes):
         sys.exit(1)
     if args.check:
         sys.exit(0)
@@ -504,9 +391,9 @@ def main() -> None:
     print("[*] Syncing binaries and scripts to /data/ (MD5 check)...")
     failed: list[str] = []
     for src in DEPLOY_FILES:
-        if deploy_file_if_changed(src, f"/data/{remote_name(src)}", target, scp_opts, ssh_opts, remote_hashes, perm="755") == FAILED:
+        if deploy_file_if_changed(src, f"/data/{src.name}", target, scp_opts, ssh_opts, remote_hashes, perm="755") == FAILED:
             failed.append(src.name)
-        if remote_name(src) == "busybox" and theme_dirs():
+        if src.name == "busybox" and theme_dirs():
             # The check found a working tar; stop here, before any other file changes, if the upload lost it
             ok = subprocess.run(["ssh"] + ssh_opts + [target, "/data/busybox tar -t 2>/dev/null | grep -q ready_to_go && echo ok"],
                                 input=probe_archive(), capture_output=True)
@@ -518,28 +405,13 @@ def main() -> None:
     # unpacked beside the old one and swapped in, since remote_ui may be drawing from it.
     for theme in theme_dirs():
         print(f"[*] Syncing theme /data/themes/{theme.name}...")
-        try:
-            archive = theme_archives.get(theme)
-            if archive is None:
-                archive = create_theme_archive(theme)
-        except (OSError, tarfile.TarError, ValueError) as e:
-            print(f"[-] Failed creating archive for theme {theme.name}: {e}")
-            failed.append(f"theme {theme.name}")
-            continue
+        tar = subprocess.run(["tar", "-c", "-C", str(theme), "."], capture_output=True, check=True).stdout
         d, tmp = f"/data/themes/{theme.name}", f"/data/themes/.{theme.name}.new"  # the theme list skips dot names
-        try:
-            res = ssh_hostkeys.run_with_input(
-                ["ssh", *ssh_opts, target,
-                 f"mkdir -p /data/themes && rm -rf {tmp} && mkdir {tmp} && "
-                 f"/data/busybox tar -xf - -C {tmp} && "
-                 f"rm -rf {d} && mv {tmp} {d}"],
-                archive,
-                timeout=300,
-            )
-        except subprocess.TimeoutExpired as e:
-            print(f"[-] Failed syncing theme {theme.name}: timed out after {e.timeout}s")
-            failed.append(f"theme {theme.name}")
-            continue
+        res = subprocess.run(["ssh"] + ssh_opts + [target,
+                              f"mkdir -p /data/themes && rm -rf {tmp} && mkdir {tmp} && "
+                              f"/data/busybox tar -x -C {tmp} && "
+                              f"rm -rf {d} && mv {tmp} {d}"],
+                             input=tar, capture_output=True)
         if res.returncode != 0:
             print(f"[-] Failed syncing theme {theme.name}: {res.stderr.decode(errors='replace').strip()}")
             failed.append(f"theme {theme.name}")
@@ -559,20 +431,11 @@ def main() -> None:
 
     # 5. Set permissions and finalize
     print("[*] Verifying permissions and flushing NAND flash buffers...")
-    # Stock-only: the stock programs' modes stay as they are. rcS.local makes them executable at a
-    # stock boot without a compatible remote_ui; a remote that runs an older remote_ui keeps them off.
-    stock_neuter = (
-        "" if STOCK_ONLY else
-        "chmod -x /usr/bin/watchdog /usr/bin/usbhid /usr/bin/hal /opt/luaworks/luaworks /opt/luadraws/luadraws 2>/dev/null || true; "
-    )
-    pf_val = runtime_platform() or "v4-time64"
-    pf_cmd = "" if STOCK_ONLY else f"printf '%s\\n' '{pf_val}' > /data/platform 2>/dev/null || true; "
     post = (
         "sed -i 's/\r$//' /etc/init.d/rcS.local /data/*.sh 2>/dev/null || true; "
         "chmod 755 /data/remote_* /data/init.sh /data/safe_reboot.sh /data/dropbear* /data/scp /etc/init.d/rcS.local 2>/dev/null || true; "
-        + stock_neuter
-        + pf_cmd
-        + "[ -e /data/sync ] || ln -sf /data/remote_sync /data/sync 2>/dev/null || true; "
+        "chmod -x /usr/bin/watchdog /usr/bin/usbhid /usr/bin/hal /opt/luaworks/luaworks /opt/luadraws/luadraws 2>/dev/null || true; "
+        "[ -e /data/sync ] || ln -sf /data/remote_sync /data/sync 2>/dev/null || true; "
         "[ -e /usr/bin/sync ] || ln -sf /data/remote_sync /usr/bin/sync 2>/dev/null || true; "
         "[ -L /usr/sbin/dropbear ] || ln -sf /data/dropbear /usr/sbin/dropbear 2>/dev/null || true; "
         "rm -f /cache/crashlog-*.json 2>/dev/null || true; "
@@ -581,13 +444,6 @@ def main() -> None:
     final_res = run_cmd(["ssh"] + ssh_opts + [target, post])
     if final_res.stdout.strip():
         print(f"    {final_res.stdout.strip()}")
-
-    if STOCK_ONLY:
-        # the runtime that runs now (stock UI, or an older remote_ui) stays: no restart
-        print("[+] Ready for the switch: run python tools/install_remote_kernel6.py, then this tool again "
-              "for remote_ui (docs/FIRST_INSTALL_REMOTE.md).")
-        print("    If the remote shows no UI now, restart it: the stock UI starts at the next boot.")
-        return
 
     if args.no_screen:
         print(f"[*] Configuring No-Screen mode in {SETTINGS_CONF}...")

@@ -6,7 +6,7 @@
   <meta name="viewport"
     content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <meta name="theme-color" content="#0c0f14">
-  <title data-i18n="app_title">Harmony-NG</title>
+  <title data-i18n="app_title">HarmonyNG</title>
   <link rel="icon" type="image/png" href="./favicon.png">
   <link rel="apple-touch-icon" href="./favicon.png">
   <link rel="stylesheet" href="./src/style.css">
@@ -79,8 +79,6 @@
     <!-- Active Activity Banner -->
     <div class="activity-banner" id="activityBanner">
       <div class="banner-activities-scroll" id="bannerActivitiesList"></div>
-      <select id="bannerSleepTimer" class="form-control banner-sleep-select" style="display: none;"
-        data-i18n-aria-label="map_action_sleep_timer" data-i18n-title="map_action_sleep_timer"></select>
       <button type="button" id="btnBannerPowerOff" class="btn btn-xs btn-danger"
         style="display: inline-flex; align-items: center; gap: 4px;">
         <span data-i18n="power_off">Power Off</span>
@@ -969,7 +967,6 @@
             <div id="newDevicePluginPickWrap" style="display: none; margin-top: 8px;">
               <label for="newDevicePluginPick" class="mini" data-i18n="combined_plugin_lbl">Plugin</label>
               <select id="newDevicePluginPick" class="form-control form-control-sm"></select>
-              <div id="newDevicePluginsList" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px;"></div>
             </div>
           </div>
           <div class="row" style="margin-top: 10px;">
@@ -1130,7 +1127,6 @@
                 <div id="editDevPluginPickWrap" style="display: none; margin-top: 6px;">
                   <label for="editDevPluginPick" class="mini muted" data-i18n="combined_plugin_lbl">Plugin</label>
                   <select id="editDevPluginPick" class="form-control form-control-sm"></select>
-                  <div id="editDevPluginsList" style="display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px;"></div>
                 </div>
                 <div id="devTransportsStatus" class="mini" style="margin-top: 4px;"></div>
               </div>
@@ -1309,12 +1305,12 @@
                   style="width: auto; padding: 2px 8px; font-size: 11px;">
                   <option value="0" data-i18n="no_blasters">No Blasters / Disabled (Virtual, MQTT, BT)</option>
                   <option value="7" data-i18n="all_blasters">All Blasters (Hub + Port 1 & 2)</option>
-                  <option value="1" data-i18n="hub_internal_ir_only">Hub Internal IR Only</option>
-                  <option value="2" data-i18n="precision_blaster_1">Precision Blaster Port 1</option>
-                  <option value="4" data-i18n="precision_blaster_2">Precision Blaster Port 2</option>
-                  <option value="3" data-i18n="hub_plus_blaster_1">Hub + Precision Blaster 1</option>
-                  <option value="5" data-i18n="hub_plus_blaster_2">Hub + Precision Blaster 2</option>
-                  <option value="6" data-i18n="blaster_1_plus_2">Precision Blaster 1 + 2</option>
+                  <option value="4" data-i18n="hub_internal_ir_only">Hub Internal IR Only</option>
+                  <option value="1" data-i18n="precision_blaster_1">Precision Blaster Port 1</option>
+                  <option value="2" data-i18n="precision_blaster_2">Precision Blaster Port 2</option>
+                  <option value="5" data-i18n="hub_plus_blaster_1">Hub + Precision Blaster 1</option>
+                  <option value="6" data-i18n="hub_plus_blaster_2">Hub + Precision Blaster 2</option>
+                  <option value="3" data-i18n="blaster_1_plus_2">Precision Blaster 1 + 2</option>
                 </select>
               </div>
 
@@ -1361,12 +1357,6 @@
                   <button type="button" id="btnCurDevBtStartPair" class="btn btn-xs btn-primary" style="flex: 1;" data-i18n="pair_bt_device_btn">Pair
                     Bluetooth Device</button>
                 </div>
-                <div id="curDevBtPairPages" style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center;" title="Pages the host gets" data-i18n-title="bt_pages_hint">
-            <span class="mini muted" data-i18n="bt_pages_label">Pages:</span>
-            <label class="mini" style="display: inline-flex; align-items: center; gap: 3px;"><input type="checkbox" data-bt-page="keyboard" checked><span data-i18n="bt_page_keyboard">Keyboard</span></label>
-            <label class="mini" style="display: inline-flex; align-items: center; gap: 3px;"><input type="checkbox" data-bt-page="media" checked><span data-i18n="bt_page_media">Remote/media keys</span></label>
-            <label class="mini" style="display: inline-flex; align-items: center; gap: 3px;"><input type="checkbox" data-bt-page="mouse" checked><span data-i18n="bt_page_mouse">Mouse</span></label>
-          </div>
 
                 <!-- Link to Known Hosts Dropdown (if any already paired to hub) -->
                 <div id="curDevBtKnownHostRow" style="display: none; align-items: center; gap: 6px; margin-top: 4px;">
@@ -1966,7 +1956,7 @@
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; gap: 8px;">
               <input type="text" id="plugPresetsFilter" class="form-control form-control-sm"
                 placeholder="Filter commands..." data-i18n-placeholder="plg_filter_cmds" style="flex: 1; font-size: 11px;">
-              <button type="button" id="btnPlugAddAllPresets" class="btn btn-xs btn-secondary" style="font-size: 11px; white-space: nowrap;" data-i18n="plg_add_all">+ Add defaults</button>
+              <button type="button" id="btnPlugAddAllPresets" class="btn btn-xs btn-secondary" style="font-size: 11px; white-space: nowrap;" data-i18n="plg_add_all">+ Add All</button>
             </div>
 
             <div id="plugPresetsContainer"
@@ -2085,9 +2075,9 @@
                   <select id="editCmdPort" class="form-control">
                     <option value="0" data-i18n="default_device_setting">Default (Device Setting)</option>
                     <option value="7" data-i18n="all_blasters_hub_1_2">All Blasters (Hub + 1 & 2)</option>
-                    <option value="1" data-i18n="opt_hub_internal_only">Hub Internal Only</option>
-                    <option value="2" data-i18n="opt_precision_blaster_1">Precision Blaster 1</option>
-                    <option value="4" data-i18n="opt_precision_blaster_2">Precision Blaster 2</option>
+                    <option value="4" data-i18n="opt_hub_internal_only">Hub Internal Only</option>
+                    <option value="1" data-i18n="opt_precision_blaster_1">Precision Blaster 1</option>
+                    <option value="2" data-i18n="opt_precision_blaster_2">Precision Blaster 2</option>
                   </select>
                 </div>
               </div>
@@ -2254,12 +2244,6 @@
           <button id="btDisconnBtn" type="button" class="btn btn-sm btn-danger" style="display: none; flex-shrink: 0;"
             data-i18n="disconnect_all">Disconnect All</button>
         </div>
-          <div id="btPairPages" style="display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-top: 6px;" title="Pages the host gets" data-i18n-title="bt_pages_hint">
-            <span class="mini muted" data-i18n="bt_pages_label">Pages:</span>
-            <label class="mini" style="display: inline-flex; align-items: center; gap: 3px;"><input type="checkbox" data-bt-page="keyboard" checked><span data-i18n="bt_page_keyboard">Keyboard</span></label>
-            <label class="mini" style="display: inline-flex; align-items: center; gap: 3px;"><input type="checkbox" data-bt-page="media" checked><span data-i18n="bt_page_media">Remote/media keys</span></label>
-            <label class="mini" style="display: inline-flex; align-items: center; gap: 3px;"><input type="checkbox" data-bt-page="mouse" checked><span data-i18n="bt_page_mouse">Mouse</span></label>
-          </div>
         <div id="btPairHelp" class="help" style="margin-top: 6px;" data-i18n="bt_pair_target_hint">Select target device, click Start Pairing Mode, then
           open Bluetooth settings on your host device and choose Harmony.</div>
         <div id="btPinBox" style="display: none; margin-top: 10px; padding: 10px; border: 1px solid var(--accent); border-radius: var(--radius-sm);">
@@ -2643,7 +2627,6 @@
               </select>
             </div>
             <div style="display: flex; gap: 8px; align-items: flex-end;">
-              <button id="b25ClearMapBtn" type="button" class="btn btn-sm btn-danger" data-i18n="clear_remote_map_btn">Clear Map</button>
               <button id="b25SaveAllBtn" type="button" class="btn btn-sm btn-primary" data-i18n="save_all_mappings">Save
                 All Mappings</button>
             </div>
@@ -2992,17 +2975,10 @@
                 </select>
               </div>
               <div>
-                <label for="rfCfgConfirmAct" data-i18n="confirm_activity_switch">Confirm Activity Switch (Touchscreen)</label>
+                <label for="rfCfgConfirmAct" data-i18n="confirm_activity_switch">Confirm Activity Switch</label>
                 <select id="rfCfgConfirmAct" class="form-control">
                   <option value="0" data-i18n="opt_off_immediate">Off (Immediate switch on click)</option>
                   <option value="1" selected data-i18n="opt_prompt_confirm">Prompt (Requires second tap or OK button to confirm) (Default)</option>
-                </select>
-              </div>
-              <div>
-                <label for="rfCfgNumpadEnabled" data-i18n="numpad_remote_enable_lbl">On-Screen Number Pad</label>
-                <select id="rfCfgNumpadEnabled" class="form-control">
-                  <option value="1" selected data-i18n="opt_enabled_default">Enabled (Default)</option>
-                  <option value="0" data-i18n="disabled">Disabled</option>
                 </select>
               </div>
               <div>
@@ -3064,14 +3040,6 @@
                   <option value="list" data-i18n="opt_layout_list">List</option>
                   <option value="grid" data-i18n="opt_layout_grid">Grid</option>
                   <option value="carousel" data-i18n="opt_layout_carousel">Carousel</option>
-                </select>
-              </div>
-              <div>
-                <label for="rfCfgFontSize" data-i18n="remote_font_size_lbl">Remote Font Size</label>
-                <select id="rfCfgFontSize" class="form-control">
-                  <option value="normal" selected data-i18n="font_size_normal">Normal (Default)</option>
-                  <option value="large" data-i18n="font_size_large">Large</option>
-                  <option value="xlarge" data-i18n="font_size_xlarge">Extra-Large</option>
                 </select>
               </div>
             </div>
@@ -3197,7 +3165,6 @@
             <div style="display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap;">
               <button id="rfCopySlotMappingBtn" type="button" class="btn btn-sm btn-outline" style="display: none;" data-i18n="copy_mappings_btn">📋
                 Copy Mappings</button>
-              <button id="remoteClearMapBtn" type="button" class="btn btn-sm btn-danger" data-i18n="clear_remote_map_btn">Clear Map</button>
               <button id="remoteSaveAllBtn" type="button" class="btn btn-sm btn-primary" data-i18n="save_all_hub">Save
                 All
                 to Hub</button>
@@ -3362,54 +3329,6 @@
                 <button type="button" class="remote-hotspot"
                   style="left:63.0%;top:78.0%;width:25.5%;height:2.8%;font-size:12px;letter-spacing:1px;line-height:1;"
                   data-btn="Ha4" title="Socket 2 (::)" data-i18n-title="btn_socket_2">⁞⁞</button>
-              </div>
-            </div>
-            <!-- Number pad of the touchscreen remotes: a page of the activity screen (swipe right to
-                 left). Its keys are the hard keys Number0..9, NumberPlus and NumberEnter of the
-                 activity's key map, as on the Companion. -->
-            <div class="remote-numpad-panel" id="remoteNumpadPanel">
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
-                <div class="remote-numpad-title" style="margin:0;" data-i18n="numpad_title">Number pad</div>
-                <label style="display:inline-flex;align-items:center;gap:5px;font-size:11px;cursor:pointer;margin:0;">
-                  <input type="checkbox" id="remoteActNumpadEnabled" checked>
-                  <span data-i18n="enabled_lbl">Enabled</span>
-                </label>
-              </div>
-              <div id="remoteActNumpadCtrlRow" style="margin-bottom:8px;">
-                <label for="remoteActNumpadDevice" style="font-size:11px;display:block;margin-bottom:3px;" data-i18n="numpad_controls_device_lbl">Controls Device:</label>
-                <select id="remoteActNumpadDevice" class="form-control" style="font-size:12px;padding:4px 6px;"></select>
-              </div>
-              <div class="remote-numpad-hint" id="remoteNumpadDisabledHint" style="display:none;color:var(--warning);" data-i18n="numpad_disabled_hint">Number pad is disabled for this activity or remote.</div>
-              <div class="remote-numpad-hint" data-i18n="numpad_hint">On the remote, swipe left on the activity screen to open it.</div>
-              <div class="remote-numpad-grid" translate="no">
-                <button type="button" class="remote-hotspot rect" data-btn="Number1" title="1">1</button>
-                <button type="button" class="remote-hotspot rect" data-btn="Number2" title="2">2</button>
-                <button type="button" class="remote-hotspot rect" data-btn="Number3" title="3">3</button>
-                <button type="button" class="remote-hotspot rect" data-btn="Number4" title="4">4</button>
-                <button type="button" class="remote-hotspot rect" data-btn="Number5" title="5">5</button>
-                <button type="button" class="remote-hotspot rect" data-btn="Number6" title="6">6</button>
-                <button type="button" class="remote-hotspot rect" data-btn="Number7" title="7">7</button>
-                <button type="button" class="remote-hotspot rect" data-btn="Number8" title="8">8</button>
-                <button type="button" class="remote-hotspot rect" data-btn="Number9" title="9">9</button>
-                <button type="button" class="remote-hotspot rect" data-btn="NumberPlus" title="Dash (-)" data-i18n-title="numpad_dash_title">-</button>
-                <button type="button" class="remote-hotspot rect" data-btn="Number0" title="0">0</button>
-                <button type="button" class="remote-hotspot rect" data-btn="NumberEnter" title="Enter" data-i18n-title="btn_enter_title">E</button>
-              </div>
-            </div>
-            <!-- Gesture screen of the touchscreen remotes: pulled up from the activity screen by the
-                 handle at its bottom. A swipe or a tap is the key SwipeUp, SwipeDown, SwipeLeft,
-                 SwipeRight or Tap of the activity's key map. Shown for a remote that reports the
-                 screen (slots[].gestures of GET /api/rf/status). -->
-            <div class="remote-numpad-panel" id="remoteGesturePanel">
-              <div class="remote-numpad-title" data-i18n="gestures_title">Gestures</div>
-              <div class="remote-numpad-hint" data-i18n="gestures_hint">Each box is a gesture of the remote's gesture screen, not a key: click one to choose what it does. On the remote, the handle at the bottom of the activity screen opens that screen.</div>
-              <div class="remote-numpad-hint" id="remoteGestureUpdateHint" style="display: none;" data-i18n="gestures_update_hint">The remote in this slot has no gesture screen yet: update its software first.</div>
-              <div class="remote-gesture-grid" id="remoteGestureGrid">
-                <button type="button" class="remote-hotspot rect" style="grid-area: up;" data-btn="SwipeUp" title="Swipe up" data-i18n-title="gesture_swipe_up"><span class="remote-gesture-glyph" aria-hidden="true">↑</span><span class="remote-gesture-name" data-i18n="gesture_swipe_up">Swipe up</span></button>
-                <button type="button" class="remote-hotspot rect" style="grid-area: left;" data-btn="SwipeLeft" title="Swipe left" data-i18n-title="gesture_swipe_left"><span class="remote-gesture-glyph" aria-hidden="true">←</span><span class="remote-gesture-name" data-i18n="gesture_swipe_left">Swipe left</span></button>
-                <button type="button" class="remote-hotspot rect" style="grid-area: tap;" data-btn="Tap" title="Tap" data-i18n-title="gesture_tap"><span class="remote-gesture-glyph" aria-hidden="true">●</span><span class="remote-gesture-name" data-i18n="gesture_tap">Tap</span></button>
-                <button type="button" class="remote-hotspot rect" style="grid-area: right;" data-btn="SwipeRight" title="Swipe right" data-i18n-title="gesture_swipe_right"><span class="remote-gesture-glyph" aria-hidden="true">→</span><span class="remote-gesture-name" data-i18n="gesture_swipe_right">Swipe right</span></button>
-                <button type="button" class="remote-hotspot rect" style="grid-area: down;" data-btn="SwipeDown" title="Swipe down" data-i18n-title="gesture_swipe_down"><span class="remote-gesture-glyph" aria-hidden="true">↓</span><span class="remote-gesture-name" data-i18n="gesture_swipe_down">Swipe down</span></button>
               </div>
             </div>
             <div id="remoteScreenViewBar" class="segmented-nav" style="margin-top: 12px; display: none;">
@@ -3640,29 +3559,6 @@
               </div>
             </div>
 
-            <!-- 3b. Activity Favorites Grid (3x4) -->
-            <div id="remoteSectionFavorites" class="card" style="margin-bottom: 14px; display: none;">
-              <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 6px;">
-                <div>
-                  <h3 style="font-size: 15px; margin: 0;" data-i18n="favorites_section_title">Favorites Grid (3×4)</h3>
-                  <div class="help" style="margin-top: 2px;" data-i18n="favorites_section_help">Customizable 3×4 favorites grid for this activity (scrolls if more than 12 buttons).</div>
-                </div>
-                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;margin:0;">
-                    <input type="checkbox" id="remoteFavEnabledChk">
-                    <span data-i18n="enabled_lbl">Enabled</span>
-                  </label>
-                  <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;cursor:pointer;margin:0;">
-                    <input type="checkbox" id="remoteFavIconOnlyChk">
-                    <span data-i18n="icon_only_all_lbl">Icon only</span>
-                  </label>
-                  <button id="btnRemoteAddFavorite" type="button" class="btn btn-xs btn-primary" data-i18n="add_favorite_btn">+ Add Favorite</button>
-                </div>
-              </div>
-              <div id="remoteFavGridPreview" class="remote-fav-grid-preview" style="margin-bottom: 10px;"></div>
-              <div id="remoteFavoritesList" style="display: flex; flex-direction: column; gap: 8px;"></div>
-            </div>
-
             <!-- 4. Presets & Automap -->
             <div id="remoteSectionPresets" class="card">
               <h3 style="font-size: 15px; margin-bottom: 6px;" data-i18n="presets_auto_mapping_title">Presets & Auto-Mapping</h3>
@@ -3671,15 +3567,6 @@
                 <select id="remotePresetDevice" class="form-control"></select>
                 <button id="remoteRunPresetBtn" type="button" class="btn btn-sm btn-secondary"
                   data-i18n="run_preset">Auto-Map Standard Keys</button>
-              </div>
-              <!-- The number keys of the activity (the Companion's, the touch remotes' number pad) -->
-              <div id="remoteNumpadPresetRow">
-                <div class="help" style="margin-top: 12px;" data-i18n="quick_map_numbers_desc">Map the number keys (0-9, Enter, dash) to a device's commands named like them.</div>
-                <div class="row" style="margin-top: 8px;">
-                  <select id="remoteNumpadPresetDevice" class="form-control"></select>
-                  <button id="remoteRunNumpadPresetBtn" type="button" class="btn btn-sm btn-secondary"
-                    data-i18n="run_numpad_preset">Auto-Map Number Keys</button>
-                </div>
               </div>
             </div>
           </div>
@@ -3716,7 +3603,6 @@
                 <option value="activity_start" data-i18n="start_change_activity">Start / Change Activity</option>
                 <option value="activity_stop" data-i18n="stop_activity_power_off">Stop Activity (Power Off)</option>
                 <option value="help" data-i18n="map_action_help">Activity Help (Repair)</option>
-                <option value="sleep_timer" data-i18n="map_action_sleep_timer">Sleep Timer</option>
                 <option value="sequence" data-i18n="opt_run_sequence">Run Sequence</option>
                 <option value="script" data-i18n="opt_custom_script">Custom Script</option>
               </select>
@@ -3742,12 +3628,6 @@
               <select id="remoteTargetActivity" class="form-control"></select>
             </div>
 
-            <!-- Sleep Timer Fields -->
-            <div id="remoteSleepFields" style="display: none;">
-              <label for="remoteSleepMinutes" data-i18n="sleep_timer_minutes_lbl">Power off the activity after:</label>
-              <select id="remoteSleepMinutes" class="form-control"></select>
-            </div>
-
             <!-- Sequence Fields -->
             <div id="remoteSequenceFields" style="display: none;">
               <label for="remoteTargetSequence" data-i18n="sequence_lbl">Sequence:</label>
@@ -3760,13 +3640,6 @@
               <textarea id="remoteTargetScript" class="form-control" rows="2"
                 placeholder="e.g. KEY PowerToggle" data-i18n-placeholder="ph_script_key_example"></textarea>
             </div>
-
-            <div id="remoteBtnConfirmWrap" style="margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--border);">
-              <label style="display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 13px; margin: 0;">
-                <input type="checkbox" id="remoteBtnConfirmChk">
-                <span data-i18n="require_confirm_press_lbl">Require second press to confirm</span>
-              </label>
-            </div>
           </div>
 
           <div class="modal-sheet-footer">
@@ -3774,38 +3647,6 @@
               style="margin-right: auto; color: var(--danger);" data-i18n="clear">Clear</button>
             <button id="remoteCancelBtn" type="button" class="btn btn-sm btn-ghost" data-i18n="cancel">Cancel</button>
             <button id="remoteApplyBtn" type="button" class="btn btn-sm btn-primary" data-i18n="apply_mapping">Apply to Button</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Copy From Remote Slot Modal -->
-      <div id="rfCopySlotModal" class="modal-sheet-backdrop" style="display: none;">
-        <div class="modal-sheet-dialog">
-          <div class="sheet-drag-handle"></div>
-          <div class="modal-sheet-header">
-            <h3 style="font-size: 16px; margin: 0;" data-i18n="copy_from_slot_title">Copy From Remote Slot</h3>
-            <button type="button" id="rfCopySlotCloseBtn" class="btn btn-xs btn-ghost">✕</button>
-          </div>
-          <div class="modal-sheet-body" style="display:flex;flex-direction:column;gap:12px;">
-            <div>
-              <label for="rfCopySourceSelect" data-i18n="copy_source_slot_lbl">Source Remote Slot:</label>
-              <select id="rfCopySourceSelect" class="form-control"></select>
-            </div>
-            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0;">
-              <input type="checkbox" id="rfCopyMappingsChk" checked>
-              <span data-i18n="copy_option_mappings">Button mappings &amp; layout</span>
-            </label>
-            <label id="rfCopySettingsWrap" style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0;">
-              <input type="checkbox" id="rfCopySettingsChk">
-              <span data-i18n="copy_option_settings">Remote display &amp; system settings</span>
-            </label>
-            <div id="rfCopyNonComparableNote" class="callout" style="display:none;font-size:12px;margin:0;" data-i18n="copy_non_comparable_note">
-              Target remote has no screen: touchscreen buttons, favorites, gestures, and display settings will be omitted automatically.
-            </div>
-          </div>
-          <div class="modal-sheet-footer">
-            <button type="button" id="rfCopySlotCancelBtn" class="btn btn-sm btn-ghost" data-i18n="cancel">Cancel</button>
-            <button type="button" id="rfCopySlotConfirmBtn" class="btn btn-sm btn-primary" data-i18n="copy_now_btn">Copy</button>
           </div>
         </div>
       </div>
@@ -4172,14 +4013,6 @@ harmony_send_command:
             <span data-i18n="usb_wifi_setup_lbl">Wi-Fi setup over USB</span>
           </label>
           <div class="help" style="margin-top: 4px;" data-i18n="usb_wifi_setup_desc">A computer connected to the Hub's USB port can read the network name and set the Wi-Fi network (tools/set_wifi_usb.py). Turn this off if others can plug a cable into the Hub. Saved with the IP settings buttons below; it applies at once.</div>
-          <div id="usbWifiAdapterBlock" style="display: none; margin-top: 12px;">
-            <label style="display: flex; align-items: center; gap: 6px;">
-              <input type="checkbox" id="usbWifiAdapterToggle" name="usb_wifi_adapter" value="1">
-              <span data-i18n="usb_wifi_adapter_lbl">USB Wi-Fi adapter</span>
-            </label>
-            <div class="help" style="margin-top: 4px;" data-i18n="usb_wifi_adapter_desc">A USB Wi-Fi 5 adapter plugged in at boot becomes the Hub's Wi-Fi, with 5 GHz networks.</div>
-            <div id="usbWifiAdapterState" class="subtle" style="margin-top: 4px;"></div>
-          </div>
 
           <div class="actions" style="margin-top: 14px; display: flex; flex-wrap: wrap; gap: 8px;">
             <button type="button" class="btn btn-sm btn-primary btn-save-eth" data-apply="save"
@@ -4247,11 +4080,6 @@ harmony_send_command:
             <button type="button" class="btn btn-sm btn-secondary btn-save-wifi" data-apply="reboot"
               data-i18n="save_reboot">Save & Reboot</button>
             <span id="wifiSaveStatus" class="subtle" style="margin-left: 8px;"></span>
-          </div>
-          <div id="wifiPreviousKept" class="help" style="display: none; margin-top: 10px;" data-i18n="wifi_previous_kept_desc">A new network does not delete the previous one: it stays stored as a fallback, which the Hub joins when its network is not there. Forget removes it.</div>
-          <div id="wifiFallbacksBlock" style="display: none; margin-top: 8px;">
-            <strong data-i18n="wifi_fallbacks_lbl">Fallback networks</strong>
-            <div id="wifiFallbacksList" style="margin-top: 4px; display: flex; flex-direction: column; gap: 4px;"></div>
           </div>
         </form>
       </div>
@@ -4608,7 +4436,7 @@ harmony_send_command:
                 <strong style="font-size: 14px;" data-i18n="rf_receiver_service_lbl">RF Receiver Service (Harmony Elite / Ultimate / 950)</strong>
                 <span id="svcRfBadge" class="badge" data-i18n="checking">Checking...</span>
               </div>
-              <div class="muted mini" style="margin-top: 4px;"><span data-i18n="svc_rf_desc">Controls the RF daemon and the CC2544 transceiver. Note: the Atheros AR9330 shares its SPI bus with the flash memory.</span> (<code>hub_rf</code>)</div>
+              <div class="muted mini" style="margin-top: 4px;"><span data-i18n="svc_rf_desc">Controls the RF daemon and the CC2544 transceiver. Note: the Atheros AR9344 shares its SPI bus with the flash memory.</span> (<code>hub_rf</code>)</div>
             </div>
             <div style="display: flex; align-items: center; gap: 10px;">
               <button type="button" id="btnToggleRfSvc" class="btn btn-sm btn-secondary" data-i18n="toggle_rf">Toggle
@@ -4672,21 +4500,18 @@ harmony_send_command:
         </details>
       </div>
 
-      <!-- Logging Level Card -->
+      <!-- Debug Logging Card -->
       <div class="card" style="margin-bottom: 14px;">
-        <h3 style="font-size: 15px; margin-bottom: 6px;" data-i18n="log_level_title">Log Verbosity Level</h3>
-        <div class="help" data-i18n="log_level_desc">Select system log verbosity. Default logs activity switches, links and errors, no line per key. Developer adds a line per key and more details. Debug adds raw packet traces. Back at Default the log is cut to its last 16 KB within 20 s: fetch the log first.</div>
+        <h3 style="font-size: 15px; margin-bottom: 6px;" data-i18n="debug_logging">Debug Logging</h3>
+        <div class="help" data-i18n="verbose_debug_logging_desc">Enable verbose debug logging (raw BLE GATT packet notifications, HID report dumps) in /tmp
+          logs.</div>
         <form id="systemDebugForm" onsubmit="return false;" style="margin-top: 8px;">
-          <label style="display: flex; flex-direction: column; gap: 6px;">
-            <select id="sysLogLevelSelect" name="logLevel" class="form-control" style="max-width: 320px;">
-              <option value="1" data-i18n="log_level_default">Default (Recommended)</option>
-              <option value="2" data-i18n="log_level_dev">Developer (Diagnostics &amp; Flow)</option>
-              <option value="3" data-i18n="log_level_debug">Debug (Verbose Packet Traces)</option>
-              <option value="0" data-i18n="log_level_quiet">Errors &amp; Warnings Only</option>
-            </select>
+          <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+            <input type="checkbox" id="sysDebugCheck" name="debugLogging" value="1">
+            <span data-i18n="verbose_debug_log">Enable verbose debug logging</span>
           </label>
           <div class="actions" style="margin-top: 10px;">
-            <button id="btnSaveDebug" type="button" class="btn btn-sm btn-primary" disabled data-i18n="save_logging">Save Logging
+            <button id="btnSaveDebug" type="button" class="btn btn-sm btn-primary" data-i18n="save_logging">Save Logging
               Setting</button>
             <span id="sysDebugStatus" class="subtle" style="margin-left: 8px;"></span>
           </div>
@@ -4828,7 +4653,7 @@ harmony_send_command:
             <div>
               <label for="updateRepo" data-i18n="update_mirror_url">Update Mirror URL</label>
               <input id="updateRepo" class="form-control"
-                value="https://raw.githubusercontent.com/iranl/harmony-ng/ota4">
+                value="https://raw.githubusercontent.com/iranl/harmony-ng/ota/bin/mips/">
             </div>
             <div>
               <label for="updateToken" data-i18n="github_token">GitHub Token (Private repos only)</label>
@@ -4843,24 +4668,9 @@ harmony_send_command:
               <select id="updateChannel" class="form-control">
                 <option value="stable" data-i18n="update_channel_stable">Stable releases</option>
                 <option value="beta" data-i18n="update_channel_beta">Beta (pre-releases)</option>
-                <option value="nightly" data-i18n="update_channel_nightly" style="display: none;">Nightly build of main (development)</option>
-                <option value="dev" data-i18n="update_channel_dev" style="display: none;">Development build (pull request or branch)</option>
               </select>
             </div>
           </div>
-          <!-- development builds (docs/DEV_BUILDS.md): the picker, why they are off, the installed build -->
-          <div id="updateDevRow" class="row" style="margin-top: 8px; display: none;">
-            <div>
-              <label for="updateDevBuild" data-i18n="update_dev_build">Development build</label>
-              <select id="updateDevBuild" class="form-control"></select>
-            </div>
-            <div class="actions" style="display: flex; gap: 8px; align-items: flex-end;">
-              <button id="updateDevChoose" type="button" class="btn btn-sm btn-primary" data-i18n="update_dev_choose">Choose this build</button>
-              <button id="updateDevRefresh" type="button" class="btn btn-sm btn-ghost" data-i18n="update_dev_refresh">Reload the list</button>
-            </div>
-          </div>
-          <div id="updateDevNotice" class="help" style="display: none; margin-top: 8px;"></div>
-          <div id="updateBuildInfo" class="help" style="display: none; margin-top: 8px;"></div>
           <div id="updateBundleNotice" class="help" style="display: none; margin-top: 8px;">
             <span id="updateBundleText"></span>
             <a id="updateBundleLink" href="#" target="_blank" rel="noopener" data-i18n="update_open_release">Open the release page</a>
@@ -4911,13 +4721,18 @@ harmony_send_command:
         </div>
       </div>
 
-      <!-- USB Storage: a USB stick for icons (non-essential files only) -->
-      <div id="cardUsbStorage" class="card" style="margin-bottom: 14px;">
-        <h3 style="font-size: 15px; margin-bottom: 6px;" data-i18n="usb_storage_title">USB Storage</h3>
-        <div class="help" data-i18n="usb_storage_desc">A USB stick (on a USB hub cable at the Hub's port) can hold all of the Hub's data and cache: settings, icons and plugins, with room to spare. The Hub then needs the stick: without it, it starts in rescue mode only (Wi-Fi and SSH, no remote control). The USB port stays in host mode, so the USB Wi-Fi setup from a PC is not available.</div>
+      <!-- Stock Resources Storage Optimization -->
+      <div id="cardStockResources" class="card" style="margin-bottom: 14px;" hidden>
+        <h3 style="font-size: 15px; margin-bottom: 6px;" data-i18n="stock_resources_title">Stock Resources & Storage Optimization</h3>
+        <div class="help" data-i18n="stock_resources_desc">Logitech stock device and activity files in /data/resources, left over from the stock firmware. HarmonyNG does not use them after the stock import, but the stock firmware needs them: they can be removed only after a backup saved them (stock_resources_&lt;hub&gt;.tar, made by tools/backup_hub.py, which deploy_hub.py runs). tools/restore_stock.py puts them back.</div>
         <div style="margin-top: 10px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-          <span id="usbStorageStatus" class="subtle"></span>
-          <div id="usbStorageActions" style="display: flex; gap: 8px; flex-wrap: wrap;"></div>
+          <div>
+            <span id="stockResourcesBadge" class="badge">...</span>
+            <span id="stockResourcesDetail" class="subtle mini" style="margin-left: 8px;"></span>
+          </div>
+          <div>
+            <button id="btnCleanStockResources" type="button" class="btn btn-sm btn-secondary" data-i18n="empty_stock_resources" disabled>Empty Stock Resources</button>
+          </div>
         </div>
       </div>
 
@@ -4956,7 +4771,7 @@ harmony_send_command:
         <div class="modal-sheet-body">
           <div id="resetModalStep1">
             <p style="font-size: 13px; line-height: 1.5; color: var(--text); margin-top: 0;" data-i18n="uninstall_restore_factory_desc">
-              This will uninstall Harmony-NG software and restore official Logitech factory firmware and startup scripts.
+              This will uninstall HarmonyNG software and restore official Logitech factory firmware and startup scripts.
             </p>
             <div
               style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 6px; padding: 10px; margin: 12px 0;">
@@ -5142,7 +4957,7 @@ harmony_send_command:
             <div style="display: flex; align-items: center; gap: 8px;">
               <div
                 style="width: 36px; height: 36px; background: #000; border: 1px solid #333; border-radius: 6px; display: flex; align-items: center; justify-content: center; flex-shrink: 0;">
-                <canvas id="customIconCanvas" width="64" height="64" style="width: 40px; height: 40px;"></canvas>
+                <canvas id="customIconCanvas" width="40" height="40" style="width: 32px; height: 32px;"></canvas>
               </div>
               <div style="flex: 1; min-width: 0;">
                 <div

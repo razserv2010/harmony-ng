@@ -87,7 +87,7 @@ DROPBEAR_PATH = find_candidate([
 ])
 DEFAULT_KEY_PATH = None
 
-# Backup of the rooted remote, before the Harmony-NG runtime is installed
+# Backup of the rooted remote, before the HarmonyNG runtime is installed
 BACKUP_DIR = REPO_DIR / "backups" / "remote"
 BACKUP_PATHS = ["data", "opt/luadraws", "etc"]
 # BusyBox binaries on the remote that may have a tar applet (stock /bin/busybox has none)
@@ -218,14 +218,10 @@ chmod 644 /etc/nowatchdog
 /usr/bin/lua -e 'local f=io.open("/usr/sbin/dropbear","rb") or io.open("/usr/sbin/dropbearmulti","rb") f:seek("set",%OFFSET%) local g=io.open("/data/dropbearmulti","wb") while true do local b=f:read(65536) if not b then break end g:write(b) end f:close() g:close()'
 
 chmod 755 /data/dropbearmulti
-ln -sf /data/dropbearmulti /data/dropbear
-ln -sf /data/dropbearmulti /data/dropbearkey
-ln -sf /data/dropbearmulti /data/dbclient
-ln -sf /data/dropbearmulti /data/scp
-ln -sf /data/dropbearmulti /usr/sbin/dropbear 2>/dev/null || true
-ln -sf /data/dropbearmulti /usr/sbin/dropbearkey 2>/dev/null || true
-ln -sf /data/dropbearmulti /usr/sbin/dbclient 2>/dev/null || true
-ln -sf /data/dropbearmulti /usr/sbin/scp 2>/dev/null || true
+ln -sf /data/dropbearmulti /usr/sbin/dropbear
+ln -sf /data/dropbearmulti /usr/sbin/dropbearkey
+ln -sf /data/dropbearmulti /usr/sbin/dbclient
+ln -sf /data/dropbearmulti /usr/sbin/scp
 
 # Phase 5: Ensure RSA host key exists
 if [ ! -r /etc/dropbear/dropbear_rsa_host_key ]; then
@@ -234,7 +230,7 @@ fi
 
 # Phase 6: Ensure boot persistence in /etc/init.d/rcS.local
 killall -9 remote_ui remote_watchdog.sh watchdog hal luaworks luadraws 2>/dev/null || true
-printf '#!/bin/sh\nkillall -9 usbhid 2>/dev/null\n/usr/bin/usbeth start &\nln -sf /data/dropbearmulti /usr/sbin/scp 2>/dev/null\n/data/dropbearmulti dropbear -R -p 0.0.0.0:22\nexit 0\n' > /etc/init.d/rcS.local
+printf '#!/bin/sh\nkillall -9 usbhid 2>/dev/null\n/usr/bin/usbeth start &\n/data/dropbearmulti dropbear -R -p 0.0.0.0:22\nexit 0\n' > /etc/init.d/rcS.local
 chmod 755 /etc/init.d/rcS.local
 rm -f /data/remote_ui /data/remote_watchdog.sh 2>/dev/null || true
 
@@ -320,13 +316,8 @@ def forget_remote_host_key() -> None:
 
 
 def find_local_arm_busybox() -> pathlib.Path | None:
-    """The project's static ARM BusyBox: build/build_busybox.sh arm, or bin/ of the remote release bundle.
-    busybox_stock (2017.05, 32-bit time) first: it runs on the stock 2.6.37 kernel, the build's
-    busybox (64-bit time) does not."""
+    """The project's static ARM BusyBox: build/build_busybox.sh arm, or bin/ of the remote release bundle."""
     for cand in (
-        REPO_DIR / "remote" / "bin" / "busybox_stock",
-        REPO_DIR / "bin" / "busybox_stock",
-        SCRIPT_DIR / "bin" / "busybox_stock",
         REPO_DIR / "remote" / "bin" / "busybox",
         REPO_DIR / "bin" / "busybox",
         SCRIPT_DIR / "bin" / "busybox",
@@ -358,17 +349,10 @@ def find_remote_tar_busybox(ssh: list[str], candidates: list[str] | None = None)
 def stage_busybox(ssh: list[str], local_bb: pathlib.Path) -> str:
     """Copy local_bb to /tmp/busybox (tmpfs, gone after a reboot); return its path or '' on failure."""
     print(f"[*] Staging the project's BusyBox ({local_bb.stat().st_size:,} bytes) as /tmp/busybox (RAM)...")
-    try:
-        res = ssh_hostkeys.stage_busybox(ssh, local_bb, "/tmp/busybox", timeout=120)
-    except (OSError, subprocess.TimeoutExpired) as e:
-        print(f"[-] Could not stage /tmp/busybox on the remote: {e}")
-        return ""
-    if res.returncode != 0:
-        err = res.stderr.decode(errors="replace").strip()
-        msg = f": {err}" if err else "."
-        print(f"[-] Could not stage /tmp/busybox on the remote{msg}")
-        return ""
-    if find_remote_tar_busybox(ssh, ["/tmp/busybox"]) != "/tmp/busybox":
+    with open(local_bb, "rb") as f:
+        res = subprocess.run(ssh + ["cat > /tmp/busybox && chmod 755 /tmp/busybox"], stdin=f,
+                             capture_output=True, timeout=120, check=False)
+    if res.returncode != 0 or find_remote_tar_busybox(ssh, ["/tmp/busybox"]) != "/tmp/busybox":
         print("[-] Could not stage /tmp/busybox on the remote.")
         subprocess.run(ssh + ["rm -f /tmp/busybox"], capture_output=True, timeout=30, check=False)
         return ""
@@ -495,10 +479,8 @@ def step1_enable_usb_debug(pubkey_str: str, skip_fw_check: bool = False) -> bool
                 download_file,
                 parse_hfw2_bundle,
                 flash_firmware,
-                report_query_error,
             )
-            query_errors: list = []
-            res = query_latest_firmware(target_skin, silent_on_empty=True, record_error=query_errors)
+            res = query_latest_firmware(target_skin, silent_on_empty=True)
             fallback_skin = None
             if (not res or not res.get("Id")) and target_skin != DEFAULT_ELITE_SKIN:
                 # Some skins (e.g. 100, Harmony Ultimate 2013) have no entry of their own;
@@ -540,10 +522,6 @@ def step1_enable_usb_debug(pubkey_str: str, skip_fw_check: bool = False) -> bool
                                     sys.exit(1)
                 else:
                     print(f"[+] Remote is running the latest official firmware ({latest_fw}).")
-            elif query_errors and fallback_skin is None:
-                # The query above is silent (the fallback query prints its own error)
-                report_query_error(query_errors[-1])
-                print("[!] Firmware update check failed; continuing with the current firmware.")
 
         payload = build_payload(pubkey_str)
         print(f"[+] Self-extracting ARM Dropbear payload built: {len(payload):,} bytes")
@@ -749,7 +727,6 @@ def update_ssh_config(key_path: pathlib.Path, write: bool = False) -> None:
 
 
 SETTINGS_CONF = "/data/remote_settings.conf"
-STOCK_KERNEL = False   # step2_install_permanent_ssh(): the remote runs the stock kernel (2.6.37)
 NO_SCREEN_CMD = (f"touch {SETTINGS_CONF} && sed -i '/^no_screen=/d' {SETTINGS_CONF} && "
                  f"echo 'no_screen=1' >> {SETTINGS_CONF} && grep -q '^no_screen=1' {SETTINGS_CONF}")
 
@@ -893,10 +870,9 @@ def step2_install_permanent_ssh(pub_path: pathlib.Path, no_screen: bool = False,
             print(f"[-] SSH verification error: {e.stderr.strip()}")
         return False
 
-    # Back up the remote before the Harmony-NG runtime changes /data
-    backed_up = False
+    # Back up the remote before the HarmonyNG runtime changes /data
     if not no_backup:
-        backed_up = backup_remote(pub_path.with_suffix("")) is not None
+        backup_remote(pub_path.with_suffix(""))
 
     # 10. Deploy remote payload binaries & rcS.local (from deploy_remote.py)
     print("\n" + "=" * 70)
@@ -918,36 +894,6 @@ def step2_install_permanent_ssh(pub_path: pathlib.Path, no_screen: bool = False,
         SCRIPT_DIR / "bin",
     ])
     binaries = ["remote_ui", "remote_sync", "scp", "dropbearkey"]
-    # remote_ui and remote_sync built for 64-bit time (platform v4-time64, or no platform file) do
-    # not run on the stock 2.6.37 kernel: then only what the switch to the Linux 6.18 system needs
-    # (tools/install_remote_kernel6.py), with a BusyBox for this kernel as /data/busybox
-    try:
-        platform = (bin_dir / "platform").read_text(encoding="utf-8").strip()
-    except OSError:
-        platform = ""
-    release = subprocess.run(["ssh"] + ssh_opts + [target, "uname -r"], capture_output=True, text=True).stdout.strip()
-    major = release.split(".")[0]
-    stock_only = (not major.isdigit() or int(major) < 5) and platform != "v4"
-    global STOCK_KERNEL
-    STOCK_KERNEL = stock_only
-    if stock_only:
-        binaries = ["scp", "dropbearkey"]
-        print(f"[!] The remote runs the stock kernel ({release or 'unknown'}): this runtime is built for the Linux 6.18 system and "
-              "cannot run there. remote_ui and remote_sync are not installed; run tools/install_remote_kernel6.py "
-              "next, then remote/deploy_remote.py.")
-        stock_bb = bin_dir / "busybox_stock"
-        if not stock_bb.is_file():
-            print(f"[-] {stock_bb} not found (TOOLCHAIN_VER=2017.05 ./build/build_busybox.sh arm): "
-                  "tools/install_remote_kernel6.py needs it as /data/busybox. The SSH setup "
-                  f"{'and the backup are' if backed_up else 'is'} done; the runtime was not installed. "
-                  "Build busybox_stock and run this step again.")
-            return False
-        print("    -> busybox (for the stock kernel)")
-        bb_res = subprocess.run(["scp"] + scp_opts + [str(stock_bb), f"{target}:/data/busybox"],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-        if bb_res.returncode != 0:
-            print("[-] Failed to upload busybox_stock to /data/busybox.")
-            return False
     print("[*] Uploading ARM runtime binaries to /data/...")
     for b in binaries:
         src = bin_dir / b
@@ -1006,13 +952,10 @@ def step2_install_permanent_ssh(pub_path: pathlib.Path, no_screen: bool = False,
 
     # Finalize permissions, symlinks, and launch runtime (via watchdog if present)
     print("[*] Finalizing permissions and starting remote supervisor...")
-    pf_val = platform or "v4-time64"
-    pf_cmd = "" if stock_only else f"printf '%s\\n' '{pf_val}' > /data/platform 2>/dev/null || true; "
     post_cmds = (
         "sed -i 's/\r$//' /etc/init.d/rcS.local /data/*.sh 2>/dev/null || true; "
-        "chmod 755 /data/remote_* /data/init.sh /data/safe_reboot.sh /data/dropbear* /data/scp /data/busybox /etc/init.d/rcS.local 2>/dev/null || true; "
-        + pf_cmd
-        + "chmod -x /usr/bin/usbhid /usr/bin/watchdog 2>/dev/null || true; "
+        "chmod 755 /data/remote_* /data/init.sh /data/safe_reboot.sh /data/dropbear* /data/scp /etc/init.d/rcS.local 2>/dev/null || true; "
+        "chmod -x /usr/bin/usbhid /usr/bin/watchdog 2>/dev/null || true; "
         "ln -sf /data/remote_sync /data/sync 2>/dev/null || true; "
         "ln -sf /data/remote_sync /usr/bin/sync 2>/dev/null || true; "
         "ln -sf /data/dropbearmulti /data/dropbear 2>/dev/null || true; "
@@ -1245,14 +1188,8 @@ def print_success(priv_path: pathlib.Path):
     print(" or simply:")
     print(f"    ssh root@{REMOTE_IP}")
     print()
-    if STOCK_KERNEL:
-        print(" The stock UI starts at the next boot (restart the remote if it shows no UI).")
-        print(" Next Step: switch the remote to the Linux 6.18 system, then install the UI:")
-        print("    python tools/install_remote_kernel6.py")
-        print(f"    python remote/deploy_remote.py --key {priv_path}")
-    else:
-        print(" Next Step: Install Harmony-NG Custom Firmware & UI:")
-        print(f"    python remote/deploy_remote.py --key {priv_path}")
+    print(" Next Step: Install HarmonyNG Custom Firmware & UI:")
+    print(f"    python remote/deploy_remote.py --key {priv_path}")
     print("=" * 70 + "\n")
 
 

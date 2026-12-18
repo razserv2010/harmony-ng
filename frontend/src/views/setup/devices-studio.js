@@ -268,7 +268,7 @@ export function createView() {
             if (!hex) return toast.warn(t('enter_pronto_hex_code', 'Enter Pronto hex code'));
             try {
               toast.info(t('blasting_pronto', 'Blasting Pronto code...'));
-              await api.sendDirectPronto(hex, dev.controlPort || 7, dev.pressMinRepeats);
+              await api.sendDirectPronto(hex, dev.controlPort || 7);
               toast.success(t('blasted_pronto', 'Blasted Pronto code'));
             } catch (e) {
               toast.error(e.message);
@@ -414,7 +414,7 @@ export function createView() {
             try {
               /* the Hub returns a raw timing string (no pronto); send it through the device's IR ports */
               const res = result.pronto
-                ? await api.sendDirectPronto(result.pronto, selectedDevice?.controlPort || 7, selectedDevice?.pressMinRepeats)
+                ? await api.sendDirectPronto(result.pronto, selectedDevice?.controlPort || 7)
                 : await api.testLearnedIr({ deviceId: selectedDevice?.id, keycode: result.keycode || result.raw || '' });
               if (res && res.ok === false) toast.error(res.error || t('ir_transmit_failed', 'IR transmit failed'));
               else toast.info(t('blasted_captured_signal', 'Blasted captured signal'));
@@ -473,9 +473,9 @@ export function createView() {
 
     const portSelect = h('select', { className: 'form-select' }, [
       h('option', { value: 7, text: t('ir_port_all', 'All IR Ports (7)') }),
-      h('option', { value: 1, text: t('ir_port_internal', 'Hub Internal') }),
-      h('option', { value: 2, text: t('ir_port_blaster1', 'Blaster Port 1') }),
-      h('option', { value: 4, text: t('ir_port_blaster2', 'Blaster Port 2') }),
+      h('option', { value: 1, text: t('ir_port_internal', 'Port 1 (Internal)') }),
+      h('option', { value: 2, text: t('ir_port_blaster1', 'Port 2 (Blaster 1)') }),
+      h('option', { value: 3, text: t('ir_port_blaster2', 'Port 3 (Blaster 2)') }),
     ]);
 
     const portGroup = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '4px' } }, [

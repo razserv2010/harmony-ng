@@ -3,7 +3,6 @@
 #include "hub_network_util.h"
 #include "harmony_version.h"
 #include "ir_i2s.h"
-#include "http_api_ota.h"
 
 #include <unistd.h>
 #include <time.h>
@@ -11,7 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
-#include <sys/utsname.h>
 
 static char g_hub_id[MFG_UNITID_MAX] = "unknown";
 static int g_hub_id_fallback = 1;
@@ -28,9 +26,6 @@ static const char *const k_capabilities[] = {
     "legacy",
     "mqtt_v2",
     "rf_wake",
-    "update_state",
-    "sleep_timer",
-    "device_state",
     NULL
 };
 
@@ -116,7 +111,6 @@ void hub_info_add_status_fields(cJSON *obj, const struct hub_settings *settings)
     if (boot > 0) cJSON_AddNumberToObject(obj, "boot_time", (double)boot);
     else cJSON_AddNullToObject(obj, "boot_time");
     hub_info_add_ir_capture(obj);
-    ota_update_state_fields(obj); /* pushed again on a change: the update_state event */
 }
 
 void hub_info_add_ir_capture(cJSON *obj) {
@@ -124,18 +118,4 @@ void hub_info_add_ir_capture(cJSON *obj) {
     cJSON_AddBoolToObject(obj, "ir_capture", ir_i2s_capture_mode_enabled() ? 1 : 0);
     char err[160];
     if (ir_i2s_capture_mode_error(err, sizeof(err))) cJSON_AddStringToObject(obj, "ir_capture_error", err);
-}
-
-void hub_info_firmware(char *buf, size_t len) {
-    struct utsname u;
-    FILE *f;
-    if (!buf || len == 0) return;
-    buf[0] = '\0';
-    f = fopen("/etc/version", "r");
-    if (f) {
-        if (!fgets(buf, (int)len, f)) buf[0] = '\0';
-        fclose(f);
-        buf[strcspn(buf, "\r\n")] = '\0';
-    }
-    if (!buf[0]) snprintf(buf, len, "%s", uname(&u) == 0 ? u.release : "unknown");
 }

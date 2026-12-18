@@ -23,18 +23,14 @@ REPO_DIR = pathlib.Path(__file__).resolve().parent.parent
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
-from tools import restore_stock, root_hub_usb  # noqa: E402
+from tools import restore_stock  # noqa: E402
 
 REAL_RUN = subprocess.run
 REAL_POPEN = subprocess.Popen
 
 FAKE_BUSYBOX = '#!/bin/sh\ncase "$1" in\n  tar) shift; exec tar "$@" ;;\n  sync) exit 0 ;;\nesac\nexit 1\n'
-# A tar that fails at once without reading its input (it still creates archives: the tools' probe)
-FAILING_BUSYBOX = ('#!/bin/sh\ncase "$1" in\n  tar) shift; case "$1" in -c*) exec tar "$@" ;; esac\n'
-                   '    echo "tar: invalid option" >&2; exit 1 ;;\n  sync) exit 0 ;;\nesac\nexit 1\n')
-# A BusyBox built for the Linux 6.18 system on the stock kernel: no statx, so tar reads no file
-NO_STAT_BUSYBOX = ('#!/bin/sh\ncase "$1" in\n  tar) echo "tar: can\'t stat tar file: Function not implemented" >&2; '
-                   'exit 1 ;;\n  sync) exit 0 ;;\nesac\nexit 1\n')
+# A tar that fails at once without reading its input
+FAILING_BUSYBOX = '#!/bin/sh\ncase "$1" in\n  tar) echo "tar: invalid option" >&2; exit 1 ;;\n  sync) exit 0 ;;\nesac\nexit 1\n'
 
 
 def make_backup(path: pathlib.Path) -> None:
@@ -54,7 +50,6 @@ class FakeHub:
         self.root = root
         self.commands: list[str] = []
         self.machine = "mips"
-        self.release = "2.6.31-g89d565c\n"
         self.mac = "00:11:22:33:44:55\n"
 
     def map(self, cmd: str) -> str:
@@ -75,8 +70,6 @@ class FakeHub:
         self.commands.append(cmd)
         if cmd == "uname -m":
             return subprocess.CompletedProcess(argv, 0, self.machine + "\n", "")
-        if cmd == "uname -r":
-            return subprocess.CompletedProcess(argv, 0 if self.release else 1, self.release, "")
         if "ath0/address" in cmd:
             return subprocess.CompletedProcess(argv, 0 if self.mac else 1, self.mac, "")
         if cmd.startswith("killall") or cmd.startswith("reboot"):
@@ -101,7 +94,6 @@ class RestoreStock(unittest.TestCase):
         self.root = base / "hub"
         for d in ("cache/bin", "data/harmony", "tmp", "usr/sbin", "etc"):
             (self.root / d).mkdir(parents=True)
-        (self.root / "etc" / "passwd").write_text("root:x:0:0::/root:/bin/sh\n")
         (self.root / "cache" / "www_leftover").write_text("old\n")
         # The stock files on the Hub (the backups made here hold none)
         (self.root / "data" / "resources").mkdir()
@@ -114,8 +106,6 @@ class RestoreStock(unittest.TestCase):
         self.backup = base / "stock_hub_backup_latest.tar"
         make_backup(self.backup)
         self.hub = FakeHub(self.root)
-        # the BusyBox on this PC (none unless a test puts one): never the checkout's real build
-        self.local_bb: pathlib.Path | None = None
 
     def tearDown(self):
         self.tmp.cleanup()
@@ -134,7 +124,6 @@ class RestoreStock(unittest.TestCase):
             members = []
         with patch.object(restore_stock.subprocess, "run", side_effect=self.hub.run), \
              patch.object(restore_stock.subprocess, "Popen", side_effect=self.hub.popen), \
-             patch.object(root_hub_usb, "find_busybox_binary", lambda: self.local_bb), \
              patch.object(restore_stock.time, "sleep"):
             restore_stock.restore_stock_configuration("hub.invalid", None, self.backup, pure_stock, members,
                                                       stock_copy)
@@ -143,7 +132,7 @@ class RestoreStock(unittest.TestCase):
         return any(c.startswith("reboot") for c in self.hub.commands)
 
     def test_busybox_in_cache(self):
-        """Harmony-NG Hub: BusyBox in /cache/bin, which the restore empties."""
+        """HarmonyNG Hub: BusyBox in /cache/bin, which the restore empties."""
         self.install_busybox("cache/bin/busybox")
         self.restore()
         self.assertTrue((self.root / "cache" / "stock_cache_file").is_file())
@@ -184,55 +173,6 @@ class RestoreStock(unittest.TestCase):
         self.assertFalse(self.rebooted())
         self.assertFalse(any("dropbear" in c for c in self.hub.commands))
 
-    def test_busybox_that_cannot_read_files_is_refused_first(self):
-        """A BusyBox whose tar cannot read a file (a Linux 6.18 build on the stock kernel): the
-        restore stops before /cache is emptied"""
-        self.install_busybox("cache/bin/busybox", NO_STAT_BUSYBOX)
-        with self.assertRaises(RuntimeError) as ctx:
-            self.restore(pure_stock=True)
-        self.assertIn("No BusyBox that runs on this Hub", str(ctx.exception))
-        self.assertTrue((self.root / "cache" / "www_leftover").exists(), "nothing was changed")
-        self.assertFalse(self.rebooted())
-
-    def test_failing_busybox_on_the_hub_gives_way_to_the_local_one(self):
-        """A copy on the Hub that fails the check (a wrong build an earlier run left in /tmp) does
-        not block a good local stock BusyBox: that one is staged over it and used"""
-        self.install_busybox("tmp/busybox", NO_STAT_BUSYBOX)
-        self.local_bb = pathlib.Path(self.tmp.name) / "busybox_stock"
-        self.local_bb.write_text(FAKE_BUSYBOX)
-        self.restore(pure_stock=True)
-        self.assertTrue((self.root / "cache" / "stock_cache_file").exists(), "the backup was not restored")
-        self.assertFalse((self.root / "cache" / "www_leftover").exists())
-
-    def test_hub_copy_that_cannot_go_to_tmp_gives_way_to_the_local_one(self):
-        """The Hub's BusyBox works but cannot be copied to /tmp (the extraction empties /cache):
-        the local stock build is staged and used, not a refusal"""
-        self.install_busybox("cache/bin/busybox")
-        self.local_bb = pathlib.Path(self.tmp.name) / "busybox_stock"
-        self.local_bb.write_text(FAKE_BUSYBOX)
-        real = self.hub.run
-
-        def run(argv, *a, **k):
-            if argv and argv[0] == "ssh" and argv[-1].startswith("cp -f /cache/bin/busybox /tmp/busybox"):
-                self.hub.commands.append(argv[-1])
-                return subprocess.CompletedProcess(argv, 1, "", "cp: write error: No space left on device")
-            return real(argv, *a, **k)
-        self.hub.run = run
-        self.restore(pure_stock=True)
-        self.assertTrue((self.root / "cache" / "stock_cache_file").exists(), "the backup was not restored")
-        self.assertTrue(any(c.startswith("cp -f /cache/bin/busybox") for c in self.hub.commands))
-        self.assertTrue(any(c.startswith("cat > /tmp/busybox") or "/tmp/busybox" in c and "chmod" in c
-                            for c in self.hub.commands), self.hub.commands)
-
-    def test_local_busybox_that_fails_too_is_refused(self):
-        self.install_busybox("cache/bin/busybox", NO_STAT_BUSYBOX)
-        self.local_bb = pathlib.Path(self.tmp.name) / "busybox_stock"
-        self.local_bb.write_text(NO_STAT_BUSYBOX)
-        with self.assertRaises(RuntimeError):
-            self.restore(pure_stock=True)
-        self.assertTrue((self.root / "cache" / "www_leftover").exists(), "nothing was changed")
-        self.assertFalse((self.root / "tmp" / "busybox").exists(), "the failing staged copy was left on the Hub")
-
     def emptied_hub(self) -> None:
         for f in (self.root / "data" / "resources").iterdir():
             f.unlink()
@@ -267,7 +207,7 @@ class RestoreStock(unittest.TestCase):
         self.assertTrue(self.rebooted())
 
     def config_backup(self) -> None:
-        """A rolling backup (hub_backup_<hub>_<time>.tar): Harmony-NG's own data, no stock files"""
+        """A rolling backup (hub_backup_<hub>_<time>.tar): HarmonyNG's own data, no stock files"""
         with tarfile.open(self.backup, "a") as tar:
             info = tarfile.TarInfo("data/harmony/config/devices.json")
             info.size = 2
@@ -309,19 +249,6 @@ class RestoreStock(unittest.TestCase):
             self.restore()
         self.assertEqual(self.hub.commands, ["uname -m"])
         self.assertTrue((self.root / "cache" / "www_leftover").exists())
-
-    def test_refuses_the_linux_618_system_and_an_unknown_kernel(self):
-        """A 6.18 Hub goes back with tools/rollback_kernel6.py; a Hub that does not answer uname -r
-        is not taken for a stock one"""
-        self.install_busybox("cache/bin/busybox")
-        for release, words in (("6.18.65-harmony\n", "rollback_kernel6.py"), ("", "uname -r")):
-            self.hub.commands.clear()
-            self.hub.release = release
-            with self.assertRaises(RuntimeError) as ctx:
-                self.restore()
-            self.assertIn(words, str(ctx.exception))
-            self.assertEqual(self.hub.commands, ["uname -m", "uname -r"])
-            self.assertTrue((self.root / "cache" / "www_leftover").exists())
 
 
 if __name__ == "__main__":

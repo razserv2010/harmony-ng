@@ -129,7 +129,6 @@ void net_get_iface_ip_mask_mac(const char *ifname,
 int net_is_onboard_eth_device(const char *ifname) {
     if (strcmp(ifname, "eth1") == 0) {
         if (access("/usr/bin/network_switch.sh", F_OK) == 0) return 1;
-        if (access("/sys/class/net/ethsw", F_OK) == 0) return 1;
         FILE *f = fopen(config_store_path("skin"), "r");
         if (f) {
             char buf[16] = {0};
@@ -151,15 +150,10 @@ int net_is_onboard_eth_device(const char *ifname) {
     return 0;
 }
 
-/* The network interfaces; a test points it at a tree of its own */
-#ifndef NET_SYSFS
-#define NET_SYSFS "/sys/class/net"
-#endif
-
 int net_find_usb_eth_interface_ex(char *ifname_out, size_t ifname_len, int *is_onboard_out) {
     if (is_onboard_out) *is_onboard_out = 0;
 
-    if (access(NET_SYSFS "/eth1", F_OK) == 0 && net_is_onboard_eth_device("eth1")) {
+    if (access("/sys/class/net/eth1", F_OK) == 0 && net_is_onboard_eth_device("eth1")) {
         if (ifname_out && ifname_len) {
             strncpy(ifname_out, "eth1", ifname_len - 1);
             ifname_out[ifname_len - 1] = '\0';
@@ -168,26 +162,15 @@ int net_find_usb_eth_interface_ex(char *ifname_out, size_t ifname_len, int *is_o
         return 1;
     }
 
-    DIR *d = opendir(NET_SYSFS);
+    DIR *d = opendir("/sys/class/net");
     if (!d) return 0;
     struct dirent *de;
     int found = 0;
-    char fallback_ifname[32] = {0};
     while ((de = readdir(d)) != NULL) {
         if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0) continue;
         if (strcmp(de->d_name, "lo") == 0 || strncmp(de->d_name, "ath", 3) == 0 ||
             strncmp(de->d_name, "wifi", 4) == 0) continue;
-        if (strcmp(de->d_name, "eth0") == 0 || strcmp(de->d_name, "eth1") == 0) {
-            /* A USB adapter plugged in again while its driver is loaded can keep eth0 or eth1
-             * (start_usb_eth.sh renames at its start only): taken when nothing else is there.
-             * Only a USB interface has bInterfaceClass; an onboard port has not, and the device
-             * link is relative ("../../../1-1.2:1.0"), so its text names no bus. */
-            char cls[320];
-            snprintf(cls, sizeof(cls), NET_SYSFS "/%.31s/device/bInterfaceClass", de->d_name);
-            if (!fallback_ifname[0] && access(cls, F_OK) == 0)
-                snprintf(fallback_ifname, sizeof(fallback_ifname), "%.31s", de->d_name);
-            continue;
-        }
+        if (strcmp(de->d_name, "eth0") == 0 || strcmp(de->d_name, "eth1") == 0) continue;
         if (strncmp(de->d_name, "eth", 3) == 0 || strncmp(de->d_name, "usb", 3) == 0) {
             if (ifname_out && ifname_len) {
                 strncpy(ifname_out, de->d_name, ifname_len - 1);
@@ -198,13 +181,6 @@ int net_find_usb_eth_interface_ex(char *ifname_out, size_t ifname_len, int *is_o
         }
     }
     closedir(d);
-    if (!found && fallback_ifname[0]) {
-        if (ifname_out && ifname_len) {
-            strncpy(ifname_out, fallback_ifname, ifname_len - 1);
-            ifname_out[ifname_len - 1] = '\0';
-        }
-        found = 1;
-    }
     return found;
 }
 
@@ -252,25 +228,36 @@ void net_get_wifi_ssid(char *ssid_out, size_t ssid_len) {
     }
 }
 
-int net_get_stored_wifi_psk(const char *ssid, char *psk_out, size_t psk_len) {
-    if (!psk_out || !psk_len) return -1;
+void net_get_current_wifi_psk(char *psk_out, size_t psk_len) {
+    if (!psk_out || !psk_len) return;
     psk_out[0] = '\0';
-    char p1[256], p2[256];
-    FILE *f = fopen(wifi_config_path(WIFI_CONF_PATH, p1, sizeof(p1)), "r");
-    if (!f) f = fopen(wifi_config_path(WIFI_CONF_ATH0_PATH, p2, sizeof(p2)), "r");
-    if (!f) return -1;
-    char *text = malloc(16384);
-    if (!text) {
-        fclose(f);
-        return -1;
+    FILE *f = fopen("/etc/wpa_supplicant.conf", "r");
+    if (!f) f = fopen("/etc/wpa_supplicant.ath0.conf", "r");
+    if (!f) return;
+    char line[256];
+    while (fgets(line, sizeof(line), f)) {
+        char *p = strstr(line, "psk=");
+        if (p) {
+            p += 4;
+            while (*p == ' ' || *p == '\t') p++;
+            char *end;
+            if (*p == '"') {
+                /* quoted pass phrase: up to the last quote of the line, as wpa_supplicant reads
+                 * it (the pass phrase itself may contain quotes) */
+                p++;
+                end = strrchr(p, '"');
+                if (!end) end = p + strcspn(p, "\r\n");
+            } else {
+                end = p + strcspn(p, " \t\r\n");
+            }
+            size_t len = (size_t)(end - p);
+            if (len >= psk_len) len = psk_len - 1;
+            strncpy(psk_out, p, len);
+            psk_out[len] = '\0';
+            break;
+        }
     }
-    size_t n = fread(text, 1, 16383, f);
     fclose(f);
-    text[n] = '\0';
-    /* the key of that very network: the file holds the fallbacks too (wifi_config.c) */
-    int rc = wifi_config_psk_of(text, ssid, psk_out, psk_len);
-    free(text);
-    return rc;
 }
 
 static int freq_to_channel(int freq) {
@@ -286,10 +273,6 @@ static void parse_wifi_security(const char *flags, char *sec, size_t sec_len) {
         strncpy(sec, "WPA/WPA2", sec_len - 1);
     } else if (strstr(flags, "WPA3")) {
         strncpy(sec, "WPA3", sec_len - 1);
-    } else if (strstr(flags, "SAE")) {
-        /* wpa_supplicant shows WPA3-Personal as an RSN AKM: [WPA2-SAE-CCMP], mixed
-         * [WPA2-PSK+SAE-CCMP] */
-        strncpy(sec, strstr(flags, "PSK") ? "WPA2/WPA3" : "WPA3", sec_len - 1);
     } else if (strstr(flags, "WPA2")) {
         strncpy(sec, "WPA2", sec_len - 1);
     } else if (strstr(flags, "WPA")) {

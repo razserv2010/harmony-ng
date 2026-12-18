@@ -2,7 +2,6 @@
 #include "config_sanitize.h"
 #include "config_store.h"
 #include "cJSON.h"
-#include "hw_action.h"
 #include "bt_common.h"
 #include "json_number.h"
 #include "plugin_mgr.h"
@@ -16,9 +15,6 @@
 #include <string.h>
 #include <ctype.h>
 #include <strings.h>
-#include <fcntl.h>
-#include <unistd.h>
-#include <stdint.h>
 
 /* Names end up in HTML (both web UIs, Home Assistant cards, other clients): keep '<', '>'
  * and control characters out of them, so a name can never become markup. Every other
@@ -55,70 +51,7 @@ int device_command_name_count(const cJSON *dev, const char *name) {
     return n;
 }
 
-/* Valid command id: 1..15 chars of [A-Za-z0-9_-] so it fits all step/key/queue buffers */
-int command_id_ok(const char *id) {
-    if (!id || !id[0]) return 0;
-    size_t n = 0;
-    for (const char *p = id; *p; p++, n++) {
-        char ch = *p;
-        if (!((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
-              (ch >= '0' && ch <= '9') || ch == '_' || ch == '-')) return 0;
-    }
-    return n >= 1 && n <= 15;
-}
-
-/* Generate a short unique command id ("c_<8-hex>") not present in cmds */
-void command_id_generate(const cJSON *cmds, char *out, size_t out_sz) {
-    if (!out || out_sz == 0) return;
-    out[0] = '\0';
-    for (int attempt = 0; attempt < 64; attempt++) {
-        uint32_t r = 0;
-        int fd = open("/dev/urandom", O_RDONLY);
-        if (fd >= 0) {
-            ssize_t n = read(fd, &r, sizeof(r));
-            close(fd);
-            if (n != (ssize_t)sizeof(r)) r = 0;
-        }
-        if (r == 0) {
-            static uint32_t s_seq = 0;
-            s_seq = s_seq * 1664525u + 1013904223u + (uint32_t)getpid();
-            r = s_seq ^ (uint32_t)rand();
-        }
-        snprintf(out, out_sz, "c_%08x", (unsigned)r);
-        int dup = 0;
-        const cJSON *c = NULL;
-        cJSON_ArrayForEach(c, (cJSON_IsArray(cmds) ? cmds : NULL)) {
-            const cJSON *cid = cJSON_GetObjectItemCaseSensitive(c, "id");
-            if (cJSON_IsString(cid) && strcmp(cid->valuestring, out) == 0) {
-                dup = 1;
-                break;
-            }
-        }
-        if (!dup) return;
-    }
-}
-
-/* Return 1 when two commands on dev occupy the same (name, transport, plugin) slot. */
-int command_same_slot(const cJSON *dev, const cJSON *a, const cJSON *b) {
-    if (!a || !b) return 0;
-    const cJSON *an = cJSON_GetObjectItemCaseSensitive(a, "name");
-    const cJSON *bn = cJSON_GetObjectItemCaseSensitive(b, "name");
-    if (!cJSON_IsString(an) || !cJSON_IsString(bn)) return 0;
-    if (!command_names_same(an->valuestring, bn->valuestring)) return 0;
-    if (!device_is_combined(dev)) return 1;
-    int ta = device_command_transport(dev, a);
-    int tb = device_command_transport(dev, b);
-    if (ta != tb) return 0;
-    if (ta == DEV_TR_PLUGIN) {
-        char pa[64] = {0}, pb[64] = {0};
-        int ha = device_command_plugin_id(dev, a, pa, sizeof(pa));
-        int hb = device_command_plugin_id(dev, b, pb, sizeof(pb));
-        if (ha && hb && strcmp(pa, pb) != 0) return 0;
-    }
-    return 1;
-}
-
-/* A name two of the device's commands share in the same (transport, plugin) slot: copied into dup, returns 1 */
+/* A name two of the device's commands share (command_names_same): copied into dup, returns 1 */
 int device_commands_duplicate(const cJSON *dev, char *dup, size_t dup_sz) {
     const cJSON *c = NULL;
     const cJSON *cmds = dev ? cJSON_GetObjectItemCaseSensitive(dev, "commands") : NULL;
@@ -126,7 +59,8 @@ int device_commands_duplicate(const cJSON *dev, char *dup, size_t dup_sz) {
         const cJSON *cn = cJSON_GetObjectItemCaseSensitive(c, "name");
         if (!cJSON_IsString(cn)) continue;
         for (const cJSON *o = c->next; o; o = o->next) {
-            if (command_same_slot(dev, c, o)) {
+            const cJSON *on = cJSON_GetObjectItemCaseSensitive(o, "name");
+            if (cJSON_IsString(on) && command_names_same(cn->valuestring, on->valuestring)) {
                 clean_display_name(cn->valuestring, dup, dup_sz);
                 return 1;
             }
@@ -362,274 +296,11 @@ int press_min_repeats_value(const cJSON *j, int *out) {
     return 1;
 }
 
-/* A HomeAssistant device (docs/API.md 12.3): what the catalog wrote and the fields a save may
- * change, nothing else; its commands keep id, name and the catalog's fields. */
-static void ha_keep(const cJSON *src, cJSON *dst, const char *const *keys) {
-    for (int i = 0; keys[i]; i++) {
-        const cJSON *v = cJSON_GetObjectItemCaseSensitive(src, keys[i]);
-        if (v) cJSON_AddItemToObject(dst, keys[i], cJSON_Duplicate(v, 1));
-    }
-}
-
-static cJSON *sanitize_ha_device(const cJSON *src, const char *id, int *changed, int for_import) {
-    static const char *const dev_keys[] = {
-        "name", "type", "source", "group", "area", "stateSource", "ha", "icon", "hideOnRemote",
-        "hideInDevicesTab", "isPowerAlwaysOn", "powerOnDelay", "interDeviceDelay", "interKeyDelay",
-        "powerOnSequence", "powerOffSequence", NULL
-    };
-    static const char *const cmd_keys[] = {
-        "name", "label", "transport", "kind", "options", "class", "stateField", "ha", NULL
-    };
-    cJSON *d = cJSON_CreateObject();
-    cJSON_AddStringToObject(d, "id", id);
-    ha_keep(src, d, dev_keys);
-    /* On load/save repair a missing or non-string name to id; on /import leave it as sent so
-     * import_take() refuses it with 400 (12.3). */
-    if (!for_import && !cJSON_IsString(cJSON_GetObjectItemCaseSensitive(d, "name"))) {
-        cJSON_DeleteItemFromObjectCaseSensitive(d, "name");
-        cJSON_AddStringToObject(d, "name", id);
-    }
-    cJSON *jpod = cJSON_GetObjectItemCaseSensitive(d, "powerOnDelay");
-    if (jpod) {
-        int pod = cJSON_IsNumber(jpod) ? json_number_int(jpod, -1, POWER_ON_DELAY_MAX_MS, 0)
-                                       : (cJSON_IsString(jpod) ? atoi(jpod->valuestring) : 0);
-        if (pod < 0) pod = 0;
-        if (pod > POWER_ON_DELAY_MAX_MS) pod = POWER_ON_DELAY_MAX_MS;
-        cJSON_ReplaceItemInObjectCaseSensitive(d, "powerOnDelay", cJSON_CreateNumber(pod));
-    }
-    cJSON *seqs[2] = { cJSON_GetObjectItemCaseSensitive(d, "powerOnSequence"),
-                       cJSON_GetObjectItemCaseSensitive(d, "powerOffSequence") };
-    for (int i = 0; i < 2; i++) {
-        if (cJSON_IsArray(seqs[i])) sanitize_activity_steps(seqs[i]);
-    }
-    cJSON *ccmds = cJSON_AddArrayToObject(d, "commands");
-    const cJSON *c = NULL;
-    cJSON_ArrayForEach(c, cJSON_GetObjectItemCaseSensitive(src, "commands")) {
-        if (!cJSON_IsObject(c)) {
-            *changed = 1;
-            continue;
-        }
-        /* On /import keep a keyed command whose name is missing or not a string so import_take()
-         * refuses it with 400 (12.3); on load/save drop nameless commands as before. */
-        int keep_nameless = 0;
-        if (for_import) {
-            const cJSON *cha = cJSON_GetObjectItemCaseSensitive(c, "ha");
-            const cJSON *ckey = cJSON_GetObjectItemCaseSensitive(cha, "key");
-            keep_nameless = cJSON_IsString(ckey) && ckey->valuestring != NULL;
-        }
-        if (!cJSON_IsString(cJSON_GetObjectItemCaseSensitive(c, "name")) && !keep_nameless) {
-            *changed = 1;
-            continue;
-        }
-        cJSON *cc = cJSON_CreateObject();
-        const char *cid = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(c, "id"));
-        int dup = 0;
-        const cJSON *prev = NULL;
-        cJSON_ArrayForEach(prev, ccmds) {
-            const char *pid = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(prev, "id"));
-            if (cid && pid && strcmp(pid, cid) == 0) dup = 1;
-        }
-        if (command_id_ok(cid) && !dup) {
-            cJSON_AddStringToObject(cc, "id", cid);
-        } else {
-            char new_cid[32];
-            command_id_generate(ccmds, new_cid, sizeof(new_cid));
-            cJSON_AddStringToObject(cc, "id", new_cid);
-            *changed = 1;
-        }
-        ha_keep(c, cc, cmd_keys);
-        cJSON_AddItemToArray(ccmds, cc);
-    }
-    /* anything left out, an id given or a step cleaned: the file is written again */
-    if (!cJSON_Compare(d, src, 1)) *changed = 1;
-    return d;
-}
-
-/* A Combined device's command on the "ha" transport: id, name, transport and ha {device, key} */
-static void sanitize_ha_command(const cJSON *src, cJSON *ccmd) {
-    cJSON_AddStringToObject(ccmd, "transport", "ha");
-    const cJSON *ha = cJSON_GetObjectItemCaseSensitive(src, "ha");
-    const cJSON *dv = cJSON_GetObjectItemCaseSensitive(ha, "device");
-    char dev_id[32] = {0};
-    if (cJSON_IsString(dv) && dv->valuestring) snprintf(dev_id, sizeof(dev_id), "%s", dv->valuestring);
-    else if (cJSON_IsNumber(dv)) snprintf(dev_id, sizeof(dev_id), "%ld", (long)dv->valuedouble);
-    const char *key = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(ha, "key"));
-    cJSON *cha = cJSON_AddObjectToObject(ccmd, "ha");
-    cJSON_AddStringToObject(cha, "device", dev_id);
-    cJSON_AddStringToObject(cha, "key", key ? key : "");
-}
-
-/* ---- Device state: stateSource and stateProbe (docs/API.md 13.1, 13.3) ---- */
-
-static const char *const k_state_sources[] = { "assumed", "bt_link", "probe", "ha", "plugin" };
-
-int state_source_from_name(const char *name) {
-    for (int i = 0; name && i < (int)(sizeof(k_state_sources) / sizeof(k_state_sources[0])); i++) {
-        if (strcmp(name, k_state_sources[i]) == 0) return i;
-    }
-    return -1;
-}
-
-const char *state_source_name(int src) {
-    if (src < 0 || src >= (int)(sizeof(k_state_sources) / sizeof(k_state_sources[0]))) return "assumed";
-    return k_state_sources[src];
-}
-
-static int probe_set_err(char *err, size_t err_sz, const char *msg) {
-    if (err && err_sz) snprintf(err, err_sz, "%s", msg);
-    return -1;
-}
-
-/* A port number: 1..65535, a whole number */
-static int probe_port_ok(double v) {
-    return v >= 1 && v <= 65535 && v == (double)(int)v;
-}
-
-int state_probe_parse(const cJSON *probe, state_probe_t *out, char *err, size_t err_sz) {
-    state_probe_t t;
-    memset(&t, 0, sizeof(t));
-    if (!cJSON_IsObject(probe)) return probe_set_err(err, err_sz, "stateProbe: an object with host and port, or url");
-    const cJSON *ju = cJSON_GetObjectItemCaseSensitive(probe, "url");
-    if (ju) {
-        if (!cJSON_IsString(ju) || !ju->valuestring) return probe_set_err(err, err_sz, "stateProbe: url must be text");
-        const char *u = ju->valuestring;
-        size_t ul = strlen(u);
-        if (ul > STATE_PROBE_URL_MAX) return probe_set_err(err, err_sz, "stateProbe: url is longer than 255 bytes");
-        if (strncasecmp(u, "http://", 7) != 0)
-            return probe_set_err(err, err_sz, "stateProbe: only http:// URLs (for HTTPS, probe the port with host and port)");
-        /* every byte goes into the request line: no spaces, control characters or DEL */
-        for (const unsigned char *c = (const unsigned char *)u; *c; c++) {
-            if (*c <= 0x20 || *c >= 0x7f) return probe_set_err(err, err_sz, "stateProbe: url has a space or a control character");
-        }
-        const char *a = u + 7;
-        size_t alen = strcspn(a, "/?#");
-        if (alen == 0 || alen > STATE_PROBE_HOST_MAX + 6) return probe_set_err(err, err_sz, "stateProbe: url has no host");
-        char auth[STATE_PROBE_HOST_MAX + 8];
-        memcpy(auth, a, alen);
-        auth[alen] = '\0';
-        if (strchr(auth, '@') || auth[0] == '[') return probe_set_err(err, err_sz, "stateProbe: url host must be a name or an IPv4 address");
-        t.port = 80;
-        char *colon = strrchr(auth, ':');
-        if (colon) {
-            *colon = '\0';
-            const char *ps = colon + 1;
-            if (!*ps || strspn(ps, "0123456789") != strlen(ps) || strlen(ps) > 5 || !probe_port_ok(atof(ps)))
-                return probe_set_err(err, err_sz, "stateProbe: url port must be 1 to 65535");
-            t.port = atoi(ps);
-        }
-        if (strchr(auth, ':') || !net_host_valid(auth))
-            return probe_set_err(err, err_sz, "stateProbe: url host cannot be used (the Hub itself, or a character a host name cannot have)");
-        snprintf(t.host, sizeof(t.host), "%.253s", auth); /* net_host_valid: at most 253 */
-        const char *path = a + alen;
-        if (*path == '#') path = "";
-        if (*path == '?') snprintf(t.path, sizeof(t.path), "/%.*s", (int)strcspn(path, "#"), path);
-        else snprintf(t.path, sizeof(t.path), "%.*s", (int)strcspn(path, "#"), *path ? path : "/");
-        t.http = 1;
-    } else {
-        const cJSON *jh = cJSON_GetObjectItemCaseSensitive(probe, "host");
-        const cJSON *jp = cJSON_GetObjectItemCaseSensitive(probe, "port");
-        if (!cJSON_IsString(jh) || !jh->valuestring || !jh->valuestring[0])
-            return probe_set_err(err, err_sz, "stateProbe: host is missing (or give url)");
-        /* no ':': the probe resolves IPv4 only (no IPv6 in the Hub kernel), and a port goes in port */
-        if (strchr(jh->valuestring, ':') || !net_host_valid(jh->valuestring) || strlen(jh->valuestring) > STATE_PROBE_HOST_MAX)
-            return probe_set_err(err, err_sz, "stateProbe: host cannot be used (the Hub itself, an IPv6 address, a port in the host, or a character a host name cannot have)");
-        if (!cJSON_IsNumber(jp) || !probe_port_ok(jp->valuedouble))
-            return probe_set_err(err, err_sz, "stateProbe: port must be 1 to 65535");
-        snprintf(t.host, sizeof(t.host), "%.253s", jh->valuestring);
-        t.port = (int)jp->valuedouble;
-    }
-    if (out) *out = t;
-    return 0;
-}
-
-/* The default probe target: netHost:netPort of an HTTP or TCP device, or of a combined device's
- * first http or tcp transport. 0 when there is one. */
-static int default_probe_target(const cJSON *dev, state_probe_t *t) {
-    const cJSON *conn = NULL;
-    int http = 0; /* an HTTP connection without netPort uses 80, or 443 with TLS (3.9) */
-    if (net_device_kind(dev)) {
-        conn = dev;
-        http = net_device_kind(dev) == NET_KIND_HTTP;
-    } else if (device_is_combined(dev)) {
-        const cJSON *tr = NULL;
-        cJSON_ArrayForEach(tr, cJSON_GetObjectItemCaseSensitive(dev, "transports")) {
-            int b = cJSON_IsString(tr) ? device_transport_bit(tr->valuestring) : 0;
-            if (b == DEV_TR_HTTP || b == DEV_TR_TCP) {
-                conn = cJSON_GetObjectItemCaseSensitive(dev, b == DEV_TR_HTTP ? "http" : "tcp");
-                http = b == DEV_TR_HTTP;
-                break;
-            }
-        }
-    }
-    if (!cJSON_IsObject(conn)) return -1;
-    const char *h = net_str(conn, "netHost");
-    const cJSON *jp = cJSON_GetObjectItemCaseSensitive(conn, "netPort");
-    int port = cJSON_IsNumber(jp) ? (int)jp->valuedouble : 0;
-    if (port <= 0 && http) {
-        port = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(conn, "netTls")) ? 443 : 80;
-    }
-    /* an IPv6 netHost (or one with a ':') cannot be probed: the probe resolves IPv4 only */
-    if (!h || strchr(h, ':') || !net_host_valid(h) || strlen(h) > STATE_PROBE_HOST_MAX || port < 1 || port > 65535) return -1;
-    memset(t, 0, sizeof(*t));
-    snprintf(t->host, sizeof(t->host), "%.253s", h);
-    t->port = port;
-    return 0;
-}
-
-static int state_fallback(char *why, size_t why_sz, const char *msg) {
-    if (why && why_sz) snprintf(why, why_sz, "%s", msg);
-    return STATE_SRC_ASSUMED;
-}
-
-int device_state_source(const cJSON *dev, state_probe_t *target, char *why, size_t why_sz) {
-    if (why && why_sz) why[0] = '\0';
-    const cJSON *js = cJSON_GetObjectItemCaseSensitive(dev, "stateSource");
-    if (!js || cJSON_IsNull(js)) return STATE_SRC_ASSUMED;
-    if (!cJSON_IsString(js) || !js->valuestring) return state_fallback(why, why_sz, "stateSource: must be text");
-    if (!js->valuestring[0]) return STATE_SRC_ASSUMED;
-    int src = state_source_from_name(js->valuestring);
-    if (src < 0) return state_fallback(why, why_sz, "stateSource: not bt_link, probe, ha, plugin or assumed");
-    if (src == STATE_SRC_BT_LINK) {
-        const char *a = net_str(dev, "bdaddr");
-        if (!a || !a[0]) a = net_str(dev, "btHost");
-        if (!a || !hub_valid_bdaddr(a)) return state_fallback(why, why_sz, "stateSource: bt_link needs the device's bdaddr");
-    } else if (src == STATE_SRC_PLUGIN) {
-        const char *pl = net_str(dev, "plugin");
-        if (!pl || !pl[0]) return state_fallback(why, why_sz, "stateSource: plugin needs the device's plugin");
-    } else if (src == STATE_SRC_PROBE) {
-        state_probe_t t;
-        const cJSON *jp = cJSON_GetObjectItemCaseSensitive(dev, "stateProbe");
-        if (jp && !cJSON_IsNull(jp)) {
-            char err[160];
-            if (state_probe_parse(jp, &t, err, sizeof(err)) != 0) return state_fallback(why, why_sz, err);
-        } else if (default_probe_target(dev, &t) != 0) {
-            return state_fallback(why, why_sz, "stateProbe: a probe needs a target (stateProbe, or the device's netHost, a name or an IPv4 address, and netPort)");
-        }
-        if (target) *target = t;
-    }
-    return src;
-}
-
-static int sanitize_devices_json_impl(cJSON *root, int for_import);
-
 void sanitize_devices_json(cJSON *root) {
-    (void)sanitize_devices_json_impl(root, 0);
-}
-
-void sanitize_devices_json_for_import(cJSON *root) {
-    (void)sanitize_devices_json_impl(root, 1);
-}
-
-int sanitize_devices_json_changed(cJSON *root) {
-    return sanitize_devices_json_impl(root, 0);
-}
-
-static int sanitize_devices_json_impl(cJSON *root, int for_import) {
-    if (!root) return 0;
+    if (!root) return;
 
     cJSON *devs = cJSON_GetObjectItemCaseSensitive(root, "devices");
-    if (!devs || !cJSON_IsArray(devs)) return 0;
-    int changed = 0;
+    if (!devs || !cJSON_IsArray(devs)) return;
 
     /* Before commandPorts 1 every IR command was given its device's controlPort of that time,
      * and no send read it. A command's port is now used before the device's: those copies are
@@ -668,12 +339,6 @@ static int sanitize_devices_json_impl(cJSON *root, int for_import) {
                     break;
                 }
             }
-        }
-
-        if (device_is_home_assistant(src_d)) {
-            /* made by the Home Assistant catalog: its own fields (docs/API.md 12.3) */
-            cJSON_AddItemToArray(clean_devs, sanitize_ha_device(src_d, id_str, &changed, for_import));
-            continue;
         }
 
         cJSON *cdev = cJSON_CreateObject();
@@ -723,7 +388,6 @@ static int sanitize_devices_json_impl(cJSON *root, int for_import) {
             }
             if (cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(src_d, "http"))) keep_mask |= DEV_TR_HTTP;
             if (cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(src_d, "tcp"))) keep_mask |= DEV_TR_TCP;
-            if (cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(src_d, "plugins"))) keep_mask |= DEV_TR_PLUGIN;
             is_plugin = 0;
             if (!(keep_mask & DEV_TR_PLUGIN)) res_plug_id[0] = '\0';
         }
@@ -851,32 +515,6 @@ static int sanitize_devices_json_impl(cJSON *root, int for_import) {
         if (cJSON_IsTrue(jhtab) || (cJSON_IsNumber(jhtab) && jhtab->valuedouble > 0))
             cJSON_AddTrueToObject(cdev, "hideInDevicesTab");
 
-        /* Device state (13.1, 13.3): a known source name is kept as stored, also one the device
-         * cannot have (the device state then runs it as assumed and logs why); "assumed" is the
-         * default and not written. A stateProbe is kept in its checked form. */
-        const cJSON *jss = cJSON_GetObjectItemCaseSensitive(src_d, "stateSource");
-        if (cJSON_IsString(jss) && jss->valuestring && jss->valuestring[0]) {
-            int ss = state_source_from_name(jss->valuestring);
-            if (ss > STATE_SRC_ASSUMED) cJSON_AddStringToObject(cdev, "stateSource", jss->valuestring);
-            else if (ss < 0) fprintf(stderr, "[!] Config: device %s: stateSource \"%.32s\" is not a source, left out\n", id_str, jss->valuestring);
-        }
-        const cJSON *jsp = cJSON_GetObjectItemCaseSensitive(src_d, "stateProbe");
-        if (jsp && !cJSON_IsNull(jsp)) {
-            state_probe_t sp;
-            char sperr[160];
-            if (state_probe_parse(jsp, &sp, sperr, sizeof(sperr)) == 0) {
-                cJSON *cp = cJSON_AddObjectToObject(cdev, "stateProbe");
-                if (cJSON_GetObjectItemCaseSensitive(jsp, "url")) {
-                    cJSON_AddStringToObject(cp, "url", cJSON_GetObjectItemCaseSensitive(jsp, "url")->valuestring);
-                } else {
-                    cJSON_AddStringToObject(cp, "host", sp.host);
-                    cJSON_AddNumberToObject(cp, "port", sp.port);
-                }
-            } else {
-                fprintf(stderr, "[!] Config: device %s: %s, left out\n", id_str, sperr);
-            }
-        }
-
         /* The device's Bluetooth host: bdaddr, else the older btHost key. The rebuilt object
          * keeps only bdaddr, so a btHost-only device would otherwise lose its host on save. */
         const char *host_addr = NULL;
@@ -939,58 +577,19 @@ static int sanitize_devices_json_impl(cJSON *root, int for_import) {
         }
 
         /* Plugin */
-        cJSON *j_cfg = cJSON_GetObjectItemCaseSensitive(src_d, "config");
-        cJSON *parsed_cfg = NULL;
-        if (j_cfg && cJSON_IsObject(j_cfg)) {
-            parsed_cfg = cJSON_Duplicate(j_cfg, 1);
-        } else if (j_cfg && cJSON_IsString(j_cfg) && j_cfg->valuestring && j_cfg->valuestring[0]) {
-            cJSON *p_cfg = cJSON_Parse(j_cfg->valuestring);
-            if (p_cfg && cJSON_IsObject(p_cfg)) parsed_cfg = p_cfg;
-            else if (p_cfg) cJSON_Delete(p_cfg);
+        if (res_plug_id[0]) {
+            cJSON_AddStringToObject(cdev, "plugin", res_plug_id);
         }
 
-        if (combined && (keep_mask & DEV_TR_PLUGIN)) {
-            cJSON *clean_plugins = cJSON_CreateObject();
-            const cJSON *src_plugins = cJSON_GetObjectItemCaseSensitive(src_d, "plugins");
-            if (cJSON_IsObject(src_plugins)) {
-                const cJSON *pc = NULL;
-                cJSON_ArrayForEach(pc, src_plugins) {
-                    if (!pc->string || !plugin_mgr_is_safe_id(pc->string)) continue;
-                    cJSON *dup_pc = cJSON_IsObject(pc) ? cJSON_Duplicate(pc, 1) : cJSON_CreateObject();
-                    cJSON_AddItemToObject(clean_plugins, pc->string, dup_pc);
-                }
-            }
-            if (res_plug_id[0] && !cJSON_GetObjectItemCaseSensitive(clean_plugins, res_plug_id)) {
-                cJSON_AddItemToObject(clean_plugins, res_plug_id,
-                                      parsed_cfg ? cJSON_Duplicate(parsed_cfg, 1) : cJSON_CreateObject());
-                if (cJSON_IsObject(src_plugins)) changed = 1;
-            }
-            if (cJSON_GetArraySize(clean_plugins) > 0) {
-                cJSON_AddItemToObject(cdev, "plugins", clean_plugins);
-                const char *primary_pid = res_plug_id[0] ? res_plug_id : NULL;
-                if (!primary_pid || !cJSON_GetObjectItemCaseSensitive(clean_plugins, primary_pid)) {
-                    const cJSON *first = clean_plugins->child;
-                    primary_pid = first ? first->string : NULL;
-                }
-                if (primary_pid) {
-                    cJSON_AddStringToObject(cdev, "plugin", primary_pid);
-                    const cJSON *pc = cJSON_GetObjectItemCaseSensitive(clean_plugins, primary_pid);
-                    if (cJSON_IsObject(pc)) {
-                        cJSON_AddItemToObject(cdev, "config", cJSON_Duplicate(pc, 1));
-                    }
-                }
-            } else {
-                cJSON_Delete(clean_plugins);
-                if (res_plug_id[0]) cJSON_AddStringToObject(cdev, "plugin", res_plug_id);
-                if (parsed_cfg) cJSON_AddItemToObject(cdev, "config", cJSON_Duplicate(parsed_cfg, 1));
-            }
-            cJSON_Delete(parsed_cfg);
-        } else {
-            if (res_plug_id[0]) {
-                cJSON_AddStringToObject(cdev, "plugin", res_plug_id);
-            }
-            if (parsed_cfg) {
-                cJSON_AddItemToObject(cdev, "config", parsed_cfg);
+        cJSON *j_cfg = cJSON_GetObjectItemCaseSensitive(src_d, "config");
+        if (j_cfg && cJSON_IsObject(j_cfg)) {
+            cJSON_AddItemToObject(cdev, "config", cJSON_Duplicate(j_cfg, 1));
+        } else if (j_cfg && cJSON_IsString(j_cfg) && j_cfg->valuestring && j_cfg->valuestring[0]) {
+            cJSON *parsed = cJSON_Parse(j_cfg->valuestring);
+            if (parsed && cJSON_IsObject(parsed)) {
+                cJSON_AddItemToObject(cdev, "config", parsed);
+            } else if (parsed) {
+                cJSON_Delete(parsed);
             }
         }
 
@@ -1031,34 +630,7 @@ static int sanitize_devices_json_impl(cJSON *root, int for_import) {
                 clean_display_name(cname->valuestring, cmd_name, sizeof(cmd_name));
                 if (!cmd_name[0]) continue;
                 cJSON *ccmd = cJSON_CreateObject();
-                const char *cid_in = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(c, "id"));
-                int cid_dup = 0;
-                if (command_id_ok(cid_in)) {
-                    const cJSON *prev_c = NULL;
-                    cJSON_ArrayForEach(prev_c, clean_cmds) {
-                        const char *pid = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(prev_c, "id"));
-                        if (pid && strcmp(pid, cid_in) == 0) { cid_dup = 1; break; }
-                    }
-                }
-                if (command_id_ok(cid_in) && !cid_dup) {
-                    cJSON_AddStringToObject(ccmd, "id", cid_in);
-                } else {
-                    char new_cid[32];
-                    command_id_generate(clean_cmds, new_cid, sizeof(new_cid));
-                    cJSON_AddStringToObject(ccmd, "id", new_cid);
-                    changed = 1;
-                }
                 cJSON_AddStringToObject(ccmd, "name", cmd_name);
-
-                if (combined) {
-                    /* an "ha" command points at a Home Assistant device's command, nothing else */
-                    const char *hct = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(c, "transport"));
-                    if (hct && device_transport_bit(hct) == DEV_TR_HA) {
-                        sanitize_ha_command(c, ccmd);
-                        cJSON_AddItemToArray(clean_cmds, ccmd);
-                        continue;
-                    }
-                }
 
                 cJSON *ckc = cJSON_GetObjectItemCaseSensitive(c, "keyCode");
                 const char *kc_str = (ckc && ckc->valuestring) ? ckc->valuestring : "";
@@ -1091,10 +663,6 @@ static int sanitize_devices_json_impl(cJSON *root, int for_import) {
                  * fields (port, repeats) like a command of an IR device */
                 int ir_alt = 0;
                 if (combined ? ctr == DEV_TR_PLUGIN : is_plugin) {
-                    const char *cp = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(c, "plugin"));
-                    if (cp && plugin_mgr_is_safe_id(cp)) {
-                        cJSON_AddStringToObject(ccmd, "plugin", cp);
-                    }
                     cJSON *cikc = cJSON_GetObjectItemCaseSensitive(c, "irKeyCode");
                     cJSON *ciw = cJSON_GetObjectItemCaseSensitive(c, "irWhen");
                     if (cmd_ir_keycode_ok(cikc)) {
@@ -1128,27 +696,19 @@ static int sanitize_devices_json_impl(cJSON *root, int for_import) {
         if (adds_bt_cmds) {
             if (!has_connect) {
                 cJSON *cc = cJSON_CreateObject();
-                char new_cid[32];
-                command_id_generate(clean_cmds, new_cid, sizeof(new_cid));
-                cJSON_AddStringToObject(cc, "id", new_cid);
                 cJSON_AddStringToObject(cc, "name", "Connect");
                 cJSON_AddStringToObject(cc, "keyCode", "CONNECT");
                 cJSON_AddStringToObject(cc, "raw", "CONNECT");
                 if (combined) cJSON_AddStringToObject(cc, "transport", "bt");
                 cJSON_AddItemToArray(clean_cmds, cc);
-                changed = 1;
             }
             if (!has_disconnect) {
                 cJSON *dc = cJSON_CreateObject();
-                char new_cid[32];
-                command_id_generate(clean_cmds, new_cid, sizeof(new_cid));
-                cJSON_AddStringToObject(dc, "id", new_cid);
                 cJSON_AddStringToObject(dc, "name", "Disconnect");
                 cJSON_AddStringToObject(dc, "keyCode", "DISCONNECT");
                 cJSON_AddStringToObject(dc, "raw", "DISCONNECT");
                 if (combined) cJSON_AddStringToObject(dc, "transport", "bt");
                 cJSON_AddItemToArray(clean_cmds, dc);
-                changed = 1;
             }
         }
 
@@ -1164,7 +724,6 @@ static int sanitize_devices_json_impl(cJSON *root, int for_import) {
         cJSON_AddItemToArray(devs, item);
     }
     cJSON_Delete(clean_devs);
-    return changed;
 }
 
 /* Sanitize activity step arrays (PowerOn/PowerOff sequences, startSequence, stopSequence):
@@ -1205,14 +764,6 @@ void sanitize_activity_steps(cJSON *steps) {
         }
         if (delay_val > STEP_DELAY_MAX_MS) delay_val = STEP_DELAY_MAX_MS;
 
-        /* How long a Command step holds its key (orchestrator.c), 0 to HW_HOLD_MAX_MS */
-        cJSON *hold_item = cJSON_GetObjectItemCaseSensitive(s, "hold");
-        int hold_val = 0;
-        if (cJSON_IsNumber(hold_item)) hold_val = json_number_int(hold_item, 0, HW_HOLD_MAX_MS, 0);
-        else if (cJSON_IsString(hold_item) && hold_item->valuestring) hold_val = atoi(hold_item->valuestring);
-        if (hold_val < 0) hold_val = 0;
-        if (hold_val > HW_HOLD_MAX_MS) hold_val = HW_HOLD_MAX_MS;
-
         /* Check for Switched pseudo-step */
         if (strcasecmp(tstr, "Switched") == 0 || strcasecmp(cmd, "Switched") == 0) {
             cJSON *clean_step = cJSON_CreateObject();
@@ -1238,31 +789,15 @@ void sanitize_activity_steps(cJSON *steps) {
         /* Check for BT or IR command step */
         if (cmd && cmd[0]) {
             cJSON *clean_step = cJSON_CreateObject();
-            int is_bt = strcasecmp(tstr, "BTCommand") == 0 || strncmp(cmd, "HID:", 4) == 0 || strncmp(cmd, "BT:", 3) == 0;
-            cJSON_AddStringToObject(clean_step, "type", is_bt ? "BTCommand" : "Command");
+            if (strcasecmp(tstr, "BTCommand") == 0 || strncmp(cmd, "HID:", 4) == 0 || strncmp(cmd, "BT:", 3) == 0) {
+                cJSON_AddStringToObject(clean_step, "type", "BTCommand");
+            } else {
+                cJSON_AddStringToObject(clean_step, "type", "Command");
+            }
             cJSON_AddStringToObject(clean_step, "command", cmd);
-            const char *step_cmd_id = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(s, "commandId"));
-            if (step_cmd_id && step_cmd_id[0]) {
-                cJSON_AddStringToObject(clean_step, "commandId", step_cmd_id);
-            }
-            const char *step_tr = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(s, "transport"));
-            int step_tr_bit = step_tr ? device_transport_bit(step_tr) : 0;
-            if (step_tr_bit) {
-                cJSON_AddStringToObject(clean_step, "transport", device_transport_name(step_tr_bit));
-            }
-            /* The plugin a step of a device with several plugins goes to (a command name two
-             * plugins share); kept for a plugin step or a step without a transport. On another
-             * transport, or on a Bluetooth step, no command would match it, so it is dropped. */
-            const char *step_plug = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(s, "plugin"));
-            if (!is_bt && plugin_mgr_is_safe_id(step_plug) && (!step_tr_bit || step_tr_bit == DEV_TR_PLUGIN)) {
-                cJSON_AddStringToObject(clean_step, "plugin", step_plug);
-            }
             cJSON_AddStringToObject(clean_step, "deviceId", (dev_id && dev_id[0]) ? dev_id : "0");
             if (delay_val > 0) {
                 cJSON_AddNumberToObject(clean_step, "delay", delay_val);
-            }
-            if (hold_val > 0 && !is_bt) {
-                cJSON_AddNumberToObject(clean_step, "hold", hold_val); /* a raw BTCommand is always a tap */
             }
             cJSON_AddItemToArray(new_arr, clean_step);
         }

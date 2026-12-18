@@ -1,8 +1,8 @@
 #ifndef HUB_INFO_H
 #define HUB_INFO_H
 
-/* Hub identity (factory unit id), API version and capability flags, see docs/API.md 1.2
- * (GET /api/status) and 10.14 (the snapshot). */
+/* Hub identity (factory unit id), API version and capability flags, see
+ * docs/HA_INTEGRATION_FIRMWARE_SPEC.md 2.1, 2.2 and 3.6. */
 
 #include "cJSON.h"
 #include "config_store.h"
@@ -26,10 +26,6 @@ void hub_info_add_status_fields(cJSON *obj, const struct hub_settings *settings)
 /* ir_capture (bool) and, while the capture mode has a problem, ir_capture_error (spec 3.14).
  * Part of the status fields: /api/status, the snapshot's hub object and MQTT <base>/hub. */
 void hub_info_add_ir_capture(cJSON *obj);
-
-/* The system's version for the "firmware" fields: the first line of /etc/version (the root
- * file system writes it, build/build_rootfs6.sh), else the kernel release (uname -r) */
-void hub_info_firmware(char *buf, size_t len);
 
 /* Seconds since boot (/proc/uptime) */
 long hub_info_uptime_sec(void);

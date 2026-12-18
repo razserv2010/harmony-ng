@@ -7,15 +7,12 @@
 #include "plugin_mgr.h"
 #include "ws_server.h"
 #include "state_watch.h"
-#include "device_state.h"
 #include "hub_events.h"
 #include "hub_info.h"
 #include "hub_mdns.h"
 #include "hbus_server.h"
 #include "hub_ssdp.h"
 #include "hub_ws.h"
-#include "ha_bridge.h"
-#include "sleep_timer.h"
 #include "hub_mqtt.h"
 #include "hub_cmd.h"
 #include "hub_ntp.h"
@@ -26,9 +23,6 @@
 #include "harmony_version.h"
 #include "wifi_config.h"
 #include "http_util.h"
-#include "hub_log.h"
-
-int g_log_level = LOG_LVL_DEFAULT;
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -226,18 +220,13 @@ int main(int argc, char **argv) {
 
     write_pid();
 
-    g_log_level = hub_log_read_saved_level();
-
-    HUB_LOG_NOTICE("=========================================");
-    HUB_LOG_NOTICE("   hub_daemon — Unified Harmony Hub (level: %s)", hub_log_level_name(g_log_level));
-    HUB_LOG_NOTICE("=========================================");
+    printf("=========================================\n");
+    printf("   hub_daemon — Unified Harmony Hub      \n");
+    printf("=========================================\n");
 
     /* 1. Hardware, Config Store & Orchestrator Core */
     config_store_init();
-    /* Home Assistant bridge: its stored instance, and the write gate of the config store */
-    ha_bridge_daemon_init();
     ota_update_state_init();
-    ota_channel_drop_dev_if_auth_off();
     /* a Wi-Fi test (web UI or USB setup) cut short by a kill or a power cut: previous files back */
     wifi_config_recover();
     /* Rewrite VERSION only when it differs: every daemon start wrote it to flash */
@@ -259,7 +248,7 @@ int main(int argc, char **argv) {
     apply_hub_settings(&settings);
     if (settings.dry_run) g_dry_run = 1;
     if (g_dry_run) {
-        HUB_LOG_WARN("DRY-RUN MODE ACTIVE: All physical IR, BT, and MQTT outputs will be simulated");
+        printf("[!] DRY-RUN MODE ACTIVE: All physical IR, BT, and MQTT outputs will be simulated\n");
     }
 
     hub_events_init();
@@ -267,8 +256,8 @@ int main(int argc, char **argv) {
     ir_i2s_init();
     ir_i2s_set_capture_state_listener(hub_cmd_ir_capture_state_changed, NULL);
     orch_set_progress_callback(on_orch_progress, NULL);
-    HUB_LOG_NOTICE("Hardware core & Activity Orchestrator initialized (current: %s)",
-               orch_get_current_activity());
+    printf("[+] Hardware core & Activity Orchestrator initialized (current: %s)\n",
+           orch_get_current_activity());
 
     /* 2. Web & WebSocket Server */
     ws_server_init();
@@ -277,17 +266,6 @@ int main(int argc, char **argv) {
     }
     if (hub_events_subscribe(hbus_event_sink, NULL) != 0) {
         fprintf(stderr, "[-] Could not subscribe the Logitech shim sink to the event bus\n");
-    }
-    /* A timer does not survive a restart: no state left for hub_rf to show on the remotes */
-    unlink(SLEEP_TIMER_STATE_FILE);
-    /* The sleep timer ends with its activity (a stop, or another activity started) */
-    if (hub_events_subscribe(sleep_timer_event_sink, NULL) != 0) {
-        fprintf(stderr, "[-] Could not subscribe the sleep timer to the event bus\n");
-    }
-    /* Device state (docs/API.md 13): its table, and the probe thread; before the state watcher,
-     * which feeds it the Bluetooth links */
-    if (device_state_init() != 0) {
-        fprintf(stderr, "[-] Could not start the device state probe thread\n");
     }
     if (state_watch_start() != 0) {
         fprintf(stderr, "[-] Could not start the state watcher: web UIs will not update live\n");
@@ -302,7 +280,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[-] Could not bind HTTP server on port %d: %s\n", port, strerror(errno));
         return 1;
     }
-    HUB_LOG_NOTICE("HTTP & WebSocket server listening on port %d", port);
+    printf("[+] HTTP & WebSocket server listening on port %d\n", port);
 
     /* mDNS responder (_harmony-ng._tcp), on this loop; mdns_enabled in the settings */
     if (hub_mdns_init(mdns_port) != 0) {
@@ -322,7 +300,7 @@ int main(int argc, char **argv) {
     /* 4. Plugin Lifecycle Manager */
     plugin_mgr_init();
 
-    HUB_LOG_NOTICE("Entering master non-blocking event loop...");
+    printf("[+] Entering master non-blocking event loop...\n");
 
     /* A key held when the previous hub_daemon died (a deploy, the OOM killer) stays pressed on
      * the Bluetooth host: release everything once hub_btstack takes the pipe (it may start
@@ -388,7 +366,7 @@ int main(int argc, char **argv) {
             bt_release_last = time(NULL);
             if (hw_bt_release_all() == 0) {
                 bt_release_done = 1;
-                HUB_LOG_INFO("BT: release-all sent to hub_btstack after start");
+                printf("[*] BT: release-all sent to hub_btstack after start\n");
             } else if (++bt_release_tries >= 60) {
                 bt_release_done = 1;
             }
@@ -396,20 +374,12 @@ int main(int argc, char **argv) {
 
         /* Tick Activity Orchestrator state machine & delays */
         orch_tick();
-        /* Sleep timer: its warning, and the power off when it runs out */
-        sleep_timer_tick();
-        /* Device state: a rebuild after a config change, Bluetooth holds, its events */
-        device_state_tick();
-        /* WebSocket clients whose credential ended are closed before this pass's events go out */
-        hub_ws_auth_check();
         /* Deliver queued events to the sinks (WebSocket, later MQTT) on this thread */
         hub_events_dispatch();
         /* Snapshot for clients that upgraded since the last iteration */
         hub_ws_tick();
         /* Keepalive pings and dead-client reaping */
         ws_server_tick();
-        /* Home Assistant bridge: acks of applied catalogs, connections that lost their place */
-        ha_bridge_tick();
         /* mDNS probing, announcements, IP and TXT changes */
         hub_mdns_tick();
         /* Logitech shim: digest for new clients, channel digits; SSDP periodic alive */
@@ -435,7 +405,7 @@ int main(int argc, char **argv) {
         }
     }
 
-    HUB_LOG_NOTICE("Shutting down hub_daemon...");
+    printf("\n[*] Shutting down hub_daemon...\n");
     plugin_mgr_shutdown();
     orch_cancel();
     hub_mdns_shutdown();
@@ -448,6 +418,6 @@ int main(int argc, char **argv) {
     hub_mqtt_shutdown();
     unlink(HARMONY_PID_FILE);
 
-    HUB_LOG_NOTICE("Shutdown complete.");
+    printf("[+] Shutdown complete.\n");
     return 0;
 }

@@ -1,10 +1,10 @@
-# Harmony-NG roadmap
+# HarmonyNG roadmap
 
-Version 0.39 (2026-12-12). Status: proposal for review. It collects the
+Version 0.4 (2026-11-24). Status: proposal for review. It collects the items of issue #17, the
 work in progress on branches and the open design questions into phases with tasks, priorities
 and a status for each task.
 
-The order of the phases is a proposal, not a promise. The maintainers decide what goes into
+The order of the phases is a proposal, not a promise. The maintainer decides what goes into
 which release.
 
 ## How to read it
@@ -47,25 +47,6 @@ resources that can be emptied, a 304 KB SSH server, packed stock icons, smaller 
 Sky 28 Bit, stock stream polarity, START played once (#279, #282, #283); and the follow-ups of
 their reviews (#271-#278, #284).
 
-Released since: v3.1.0, v3.1.1 and v3.1.2 (2026-11-28), and v4.0.0 as a pre-release
-(2026-12-01). Merged since v3.0.0, among others:
-
-- Linux 6.18 on the Hub, the base of v4.0.0 (#308, #309, #310, with #332, #335, #344, #345,
-  #357, #363, #390, #393, #396); Linux 6.18 for the screen remotes, experimental, installed by
-  hand (#365);
-- devices: Combined devices with a transport per command, device templates, unique command ids
-  and several plugins per device (#298, #299, #395);
-- updates: bundle-only releases, a beta channel, development and pull request builds over the
-  air (#305, #312, #329, #405); the 3.1.2 hotfix and a room check before anything is written
-  (#322, #323, #324);
-- Home Assistant: the formats of the bridge (#380); the update state for the integration (#326,
-  #328, #402); the integration is WebSocket only (#399);
-- remotes: the activity sleep timer (#346), number pad (#318, #330), gestures (#355), key layers
-  (#285), Clean Wake (#300), icons on on-screen buttons (#302), vibration (#303);
-- Bluetooth: PIN entry and the PS3 remote profile (#297), HID pages per host (#349);
-- infrared: all 631 archive protocols (#371), one stock press from every route (#288, #353);
-- logging levels (#343), ZRAM in the web UI (#340), clearing a remote map (#342).
-
 ## Phases at a glance
 
 | Phase | Goal | Priority | Needs |
@@ -75,7 +56,7 @@ Released since: v3.1.0, v3.1.1 and v3.1.2 (2026-11-28), and v4.0.0 as a pre-rele
 | 2. Keys, holds and touch | Every key behaves the same from every source; the touch remotes get long press, gestures, number pad and device screens | P1 | none |
 | 3. Activity engine | Activities start and stop as a state machine that knows what happened | P1 | 1 (reply channel), 2 (command classes) |
 | 4. Home Assistant, both ways | State from Home Assistant drives the engine; the Hub and remotes control Home Assistant devices | P1 | 3 |
-| 5. One app | One designed app for web, Android, iOS and desktop | P1 | none to start; 3 for state and repair screens |
+| 5. One app | One designed app for web, Android and desktop | P1 | none to start; 3 for state and repair screens |
 | 6. Setup and operations | Easier first install, safer updates, more code sources | P2 | none |
 
 ## Phase 0. Foundation
@@ -86,7 +67,7 @@ is done and a release candidate ran for a week on at least two setups without a 
 | Id | Task | Pri | Size | Status |
 |---|---|---|---|---|
 | 0.1 | Whole-codebase review (safety of Hub and remote, deploy tools, HTTP and auth, updates, concurrency, RF, Bluetooth, orchestrator, UIs, tools) | P0 | L | done (six advisories, v2.4.1, v2.4.2) |
-| 0.2 | Fix the review findings: every critical and high one, the medium and low ones in batches, the design questions decided | P0 | L | done (#111-#187, #189-#204, #211-#219; decisions in #220, carried out in #222-#228, #233-#235) |
+| 0.2 | Fix the review findings: every critical and high one, the medium and low ones in batches, the design questions decided | P0 | L | done (#111-#219; decisions in #220, carried out in #222-#228, #233-#235) |
 | 0.3 | Documentation pass: every document checked against the code | P0 | M | done (#229); about 25 small points left, most on lines later PRs changed |
 | 0.4 | OpenAPI pass: every route and event present and correct; the file is parsed and compared with the routes in CI | P0 | M | done (#229) |
 | 0.5 | Test coverage map: list features without a test, add tests for the P0 ones | P0 | M | in progress (tests added with every fix; no map yet) |
@@ -95,7 +76,7 @@ is done and a release candidate ran for a week on at least two setups without a 
 | 0.8 | Hardware test checklist per release (Hub, Elite or Ultimate, a screenless remote, one IR and one Bluetooth device) with a results template | P0 | S | open |
 | 0.9 | Elite screen turns off and on again at the first display timeout, off for good only after two timeouts (seen on 2.2.1) | P0 | S | done (#251) |
 | 0.10 | README and remote documentation screenshots from the current Elite interface | P1 | S | done (#248) |
-| 0.11 | Remote power soak: a week of normal use with the flight recorder on, results in `REMOTE_BATTERY_OPTIMIZATION.md` | P1 | M | open (flight recorder in #109) |
+| 0.11 | Remote power soak: a week of normal use with the flight recorder on, results in `REMOTE_BATTERY_OPTIMIZATION.md` | P1 | M | open |
 | 0.12 | Release notes and upgrade notes written per release from the merged PRs | P1 | S | open |
 | 0.13 | CI split into firmware tests (four parallel groups) and host tool tests, one Python version | P1 | S | done (#230, #231) |
 
@@ -107,17 +88,16 @@ the marketplace and run in an activity with power on, input and navigation.
 
 | Id | Task | Pri | Size | Status |
 |---|---|---|---|---|
-| 1.1 | Plugin manager, marketplace, plugin devices in the device editor, documentation | P0 | L | done (#243, #253); extended by #292, #293; on-demand plugins #411 open; optional commands in the manifest #422 merged |
+| 1.1 | Plugin manager, marketplace, plugin devices in the device editor, documentation | P0 | L | done (#243, #253) |
 | 1.2 | Reference plugins: Roku (ECP), PlayStation wake, Android TV | P0 | M | done (#243; plugins in `iranl/harmony-ng-plugins`) |
 | 1.3 | Plugin packages verified before install (checksum from the repository index; signature for the official repository) and installed with a flash-space check | P0 | M | in progress (#243, #253: SHA-256 required for every install except dev, free-space check, swap only when complete; signed `repository.json` open) |
-| 1.4 | Optional reply datagram: a plugin can confirm or refuse a command (request id, ok, reason) | P1 | S | open |
-| 1.5 | Optional state datagram: a plugin reports power, input and availability of its device | P1 | S | open |
+| 1.4 | Optional reply datagram: a plugin can confirm or refuse a command (request id, ok, reason) | P1 | S | in progress |
+| 1.5 | Optional state datagram: a plugin reports power, input and availability of its device | P1 | S | in progress |
 | 1.6 | Android TV plugin on the Android TV Remote protocol: pairing code, discrete power, every key, app launch, power state | P1 | L | done (`android-tv` in `iranl/harmony-ng-plugins`) |
 | 1.7 | Wake-on-LAN as a command any plugin device can use for power on | P1 | S | done (`wol` in `iranl/harmony-ng-plugins`) |
-| 1.8 | Plugin for devices with a simple HTTP or TCP API described in the manifest (no code needed) | P2 | M | done (HTTP(S) and TCP devices #252; Combined devices and templates in 1.11) |
+| 1.8 | Plugin for devices with a simple HTTP or TCP API described in the manifest (no code needed) | P2 | M | done (set on the board; HTTP(S) and TCP devices are built into the Hub since #252) |
 | 1.9 | BLE broadcast commands | P1 | M | done (BLE `adv` commands for plugins, #243, #253; #43 closed) |
 | 1.10 | Plugin author kit: template, cross-build recipe, test harness that plays the Hub side | P2 | M | open (`template` in `iranl/harmony-ng-plugins`; cross-build recipe and test harness open) |
-| 1.11 | Device model: Combined devices with a transport per command, device templates, unique command ids and several plugins on one device | P1 | M | done (#298, #299, #395); #395 not yet tested on hardware |
 
 ## Phase 2. Keys, holds and touch
 
@@ -130,19 +110,19 @@ toggle fires once from every input.
 | Id | Task | Pri | Size | Status |
 |---|---|---|---|---|
 | 2.1 | Input model document: the life of a key (press, hold, release, tap), timings, what each output does with each, per input source | P1 | S | open |
-| 2.2 | One implementation of that model in the Hub, used by every input path; tests per input and output pair | P1 | L | in progress (key path #207, held IR keys #208, key loss counter #209, wake key #210, stock press on every route #288, #353, held sequence steps #301; one shared implementation for every input and tests per pair open) |
+| 2.2 | One implementation of that model in the Hub, used by every input path; tests per input and output pair | P1 | L | in progress (key path #207, held IR keys #208, key loss counter #209, wake key #210) |
 | 2.3 | Command classes: which commands repeat while held, which fire once; per-command override in the device editor | P1 | M | open |
 | 2.4 | Multi-command and repeated requests over MQTT and WebSocket | P1 | S | done (#110) |
 | 2.5 | Long press: a second action per hard key and per on-screen button (map format, RF key handling, remote interface, editors) | P1 | L | open |
-| 2.6 | Gestures on the touch remotes: swipe up, down, left, right and tap on a gesture screen, each mapped like a key | P1 | L | done (#355); not yet tested on hardware |
-| 2.7 | Number pad screen on the touch remotes, per activity | P1 | M | done (#318) |
-| 2.8 | Device screens on the touch remotes: per-device page with chosen on-screen buttons and the hard keys mapped to that device, built automatically and editable | P1 | M | done (pages built from the device commands, on-screen buttons per device edited in the web UI and used by the Hub and the remote since #392); not yet tested on hardware |
-| 2.9 | Stock migration keeps long-press, gesture and number-pad entries of the stock maps | P1 | M | in progress (number pad #330; gestures, without their holds and double taps, #355; long presses open) |
+| 2.6 | Gestures on the touch remotes: swipe up, down, left, right and tap on a gesture screen, each mapped like a key | P1 | L | open |
+| 2.7 | Number pad screen on the touch remotes, per activity | P1 | M | open |
+| 2.8 | Device screens on the touch remotes: per-device page with chosen on-screen buttons and the hard keys mapped to that device, built automatically and editable | P1 | M | open |
+| 2.9 | Stock migration keeps long-press, gesture and number-pad entries of the stock maps | P1 | M | open |
 | 2.10 | Double press as a third action per key | P2 | M | open |
-| 2.11 | Favourite channels on the touch remotes | P2 | M | done (Favorites page per activity with its editor, #421) |
+| 2.11 | Favourite channels on the touch remotes | P2 | M | open |
 | 2.12 | Screenless remotes (Companion, Smart Control): long press on the activity keys, same editor as the touch remotes | P2 | M | open (unpair of screenless remotes, #263; long press open) |
 | 2.13 | Acknowledged key delivery over RF, if the loss counter of #209 shows losses in real use | P2 | M | open |
-| 2.14 | Key layers: a set of key bindings per remote slot that comes before the running activity's own while it is on, turned on and off by a key or over the API (map format, RF key handling, API; the editors are open) | P2 | M | done (#285); the editors are open |
+| 2.14 | Key layers: a set of key bindings per remote slot that comes before the running activity's own while it is on, turned on and off by a key or over the API (map format, RF key handling, API; the editors are open) | P2 | M | in progress (`feat/key-layers`) |
 
 ## Phase 3. Activity engine
 
@@ -151,18 +131,17 @@ or verified, a failure handled instead of ignored. Today the sequences rely on f
 example the wait after a TV powers on before it takes an input command). Exit test: with a TV
 that has a state source, an activity started twice in a row sends the power command once; a
 device switched off by hand is switched on again; a failed step is shown with a repair.
-Design: `docs/ACTIVITY_FSM_DESIGN.md` (proposal, open to revision).
 
 | Id | Task | Pri | Size | Status |
 |---|---|---|---|---|
-| 3.1 | Agree the design: step contract, device state model, configuration fields, capability flag (a design proposal can be submitted as a separate PR) | P1 | S | in progress (proposal `docs/ACTIVITY_FSM_DESIGN.md`) |
+| 3.1 | Agree the design: step contract, device state model, configuration fields, capability flag (a design proposal can be submitted as a separate PR) | P1 | S | open |
 | 3.2 | The machine in the orchestrator, one step at a time, old configurations unchanged | P1 | L | open |
 | 3.3 | Bluetooth acknowledgements: request ids, replies and pushed link events from `hub_btstack` | P1 | M | open |
-| 3.4 | Device state module with the sources Bluetooth link and network probe | P1 | M | done (formats in `docs/API.md` section 13, #420; the module with both sources, `GET /api/device-state`, #424); not yet tested on hardware |
-| 3.5 | Reported state: one report format for outside reporters, with its rules (never invented, stale after silence, RAM only, rate limited) | P1 | M | in progress (report format and rules in `docs/API.md` section 13, #420; reports of the `ha` source and the capability `device_state_reports` #436 open; reports of the `plugin` source wait on 1.5) |
+| 3.4 | Device state module with the sources Bluetooth link and network probe | P1 | M | open |
+| 3.5 | Reported state: one report format for outside reporters, with its rules (never invented, stale after silence, RAM only, rate limited) | P1 | M | open |
 | 3.6 | Verified steps and skipping: wait for a state instead of a delay; leave out a power or input command that is already satisfied | P1 | M | open |
-| 3.7 | `device_command` and `device_state` events on WebSocket and MQTT: `device_command` covers every command the Hub sends, whatever started it (remote key, web UI, `/api/ir-send`, MQTT, activity step), and names that source; the `button` event stays for physical keys | P1 | S | in progress (`device_state` event on WebSocket and MQTT, #424 merged, not yet tested on hardware; `device_command` formats proposed in `docs/API.md` section 14, #453 open; its code open) |
-| 3.8 | Repair: list of single fixes for the running activity with state hints, "resend what is needed" | P1 | M | open (today's Help resends the whole start sequence, #30; single fixes with state hints open) |
+| 3.7 | `device_command` and `device_state` events on WebSocket and MQTT: `device_command` covers every command the Hub sends, whatever started it (remote key, web UI, `/api/ir-send`, MQTT, activity step), and names that source; the `button` event stays for physical keys | P1 | S | open |
+| 3.8 | Repair: list of single fixes for the running activity with state hints, "resend what is needed" | P1 | M | open |
 | 3.9 | Step state on the remote's start screen and repair list on its Help screen | P2 | M | open |
 | 3.10 | Editors: completion rule and failure rule per step, state source per device, preview with criteria | P1 | M | open |
 | 3.11 | Migration helper: propose verified waits where a device has a state source | P2 | S | open |
@@ -175,57 +154,46 @@ Exit test: a light and a media player from Home Assistant are on an Elite key an
 the state of an infrared TV known to Home Assistant drives the activity's power step.
 
 Today the Hub is controlled from Home Assistant three ways (`HOME_ASSISTANT.md`): the
-`ha-harmony-ng` custom integration over the WebSocket (WebSocket only since its 0.1.13), MQTT
-with discovery, and the Logitech-compatible mode for the built-in Harmony integration. Control in
-the other direction is being built: the message formats are `docs/API.md` section 12 (#380), the
-plan and the split of the work are in discussion #351. Step 1 is 4.4 and 4.5, step 2 is 4.6 and
-4.10, step 3 is 4.1 after 3.5. Task 3.5 stays with the activity engine work (phase 3).
+`ha-harmony-ng` custom integration over the API and WebSocket, MQTT with discovery, and the
+Logitech-compatible mode for the built-in Harmony integration. Control in the other direction is
+open.
 
 | Id | Task | Pri | Size | Status |
 |---|---|---|---|---|
-| 4.1 | The integration reports chosen entities as device state (needs 3.5) | P1 | M | open (step 3 of #351, after 3.5) |
+| 4.1 | The integration reports chosen entities as device state (needs 3.5) | P1 | M | open |
 | 4.2 | The integration exposes `device_command` as events, so any key or step can start an automation (needs 3.7) | P1 | S | open |
-| 4.3 | Design: Home Assistant devices as Hub devices. Commands travel as events on the connection the integration already holds, with a reply; no token on the Hub | P1 | S | done (#380: `API.md` section 12; discussion #351) |
-| 4.4 | Hub device type for Home Assistant devices: commands, power and inputs supplied by the integration, command sets that only grow | P1 | L | in progress (aurelmarius, step 1 of #351: bridge and catalog, Home Assistant devices on the Hub and device limit 32 to 96 #423 merged, not yet tested on hardware; the `ha` transport and legacy web UI open) |
-| 4.5 | Integration side: pick devices or single entities, command profiles per kind of entity (lights, switches, covers, fans, scenes, scripts, media players), state back | P1 | L | in progress (alexdelprete, in the integration's repository: export options, catalog builder and `ha_command` handler merged, ha-harmony-ng #84; state back open) |
-| 4.6 | Home control keys of the Elite (the four keys and the rocker) mapped to Home Assistant devices, with their state on the remote's screen | P1 | M | in progress (#17); step 2 of #351 (aurelmarius): RF protocol docs first, remote device limit 16 to 32 (#421 merged), a capability bit; the keys mapped to Home Assistant devices with their state on the screen open |
-| 4.7 | Integration: Hub devices mirrored into Home Assistant per device. Child device with a `remote` entity and command buttons, opt-in; power switch and input select per device with state (needs 3.5) | P2 | M | in progress (child device with a `remote` entity, ha-harmony-ng #8; command buttons, disabled by default, ha-harmony-ng #16; power switch and input select open, they need the device state of 3.5) |
-| 4.8 | Integration follows the Hub without reloads: new and removed remotes, hosts and devices | P1 | M | done (in the integration's repository: ha-harmony-ng #43, #46, #86; release 0.1.17, not released yet) |
+| 4.3 | Design: Home Assistant devices as Hub devices. Commands travel as events on the connection the integration already holds, with a reply; no token on the Hub | P1 | S | open (#17) |
+| 4.4 | Hub device type for Home Assistant devices: commands, power and inputs supplied by the integration, command sets that only grow | P1 | L | open |
+| 4.5 | Integration side: pick devices or single entities, command profiles per kind of entity (lights, switches, covers, fans, scenes, scripts, media players), state back | P1 | L | open |
+| 4.6 | Home control keys of the Elite (the four keys and the rocker) mapped to Home Assistant devices, with their state on the remote's screen | P1 | M | open (#17) |
+| 4.7 | Hub devices mirrored into Home Assistant per device (power switch, input select, command buttons), opt-in | P2 | M | open |
+| 4.8 | Integration follows the Hub without reloads: new and removed remotes, hosts and devices | P1 | M | open (in the integration's repository) |
 | 4.9 | MQTT command roles (which account may send which command) and MQTT over TLS | P2 | M | open (deferred in #220) |
-| 4.10 | Home Assistant UI Control Primitives: the controls the remote's touchscreen needs for Home Assistant entities (momentary button, toggle, segmented action with optional PIN, slider or stepper, option list, text input and checklist, date and time picker; optional colour picker and D-pad mapping), with the entity domains each one serves (design in the board item; builds on 4.4 to 4.6) | P2 | L | open; step 2 of #351 (aurelmarius) |
+| 4.10 | Home Assistant UI Control Primitives: the controls the remote's touchscreen needs for Home Assistant entities (momentary button, toggle, segmented action with optional PIN, slider or stepper, option list, text input and checklist, date and time picker; optional colour picker and D-pad mapping), with the entity domains each one serves (design in the board item; builds on 4.4 to 4.6) | P2 | L | open |
 
 ## Phase 5. One app
 
-Goal: one designed app for the browser, Android, iOS and desktop, replacing the two web
-interfaces. Decided in discussion #314: a new app in Svelte 5; Tauri 2 as the shell for the
-desktop and the phones (Capacitor is dropped); everything that talks to devices outside the web
-page in one Rust library, which the desktop app includes, so it needs no external scripts or
-tools. Design: `docs/UI_DESIGN.md` (starting draft, open to revision). `frontend/` gets no more
-changes. Exit test: every function of the legacy interface is reachable in the new app within
-three taps from one of four tabs, in six languages, and the legacy interface and `frontend/` are
-removed.
+Goal: one designed app for the browser, Android and desktop, replacing the two web interfaces.
+Exit test: every function of the legacy interface is reachable in the new app within three taps
+from one of four tabs, in six languages, and the legacy interface is removed.
 
 | Id | Task | Pri | Size | Status |
 |---|---|---|---|---|
-| 5.1 | Decide the base: continue the new interface (`frontend/`) or start a new unified one, and agree a design document | P1 | S | done (#314: new app, Svelte 5, Tauri 2, Rust library; design draft `docs/UI_DESIGN.md`) |
-| 5.2 | The new app (Svelte 5), built by CI from the start and served by the Hub on request; tokens, type, shapes and base components; icons instead of emoji | P1 | M | in progress (skeleton #372, REST client #373, WebSocket client #374, tokens, theme and base components #375, overlays #376 merged; served by the Hub at `/app/` #430 open) |
-| 5.3 | Navigation: four tabs, routes for every screen, sub-page top bar; today's sections moved without changing what they do | P1 | M | in progress (router, navigation, app shell #378 merged; parity list in `docs/UI_INVENTORY.md`, #352; today's sections moved open) |
+| 5.1 | Decide the base: continue the new interface (`frontend/`) or start a new unified one, and agree a design document | P1 | S | open (#17) |
+| 5.2 | Tokens, type, shapes and base components; icons instead of emoji | P1 | M | open |
+| 5.3 | Navigation: four tabs, routes for every screen, sub-page top bar; today's sections moved without changing what they do | P1 | M | open |
 | 5.4 | Remote tab: activity picker, running remote, more keys, keyboard, switch activity | P1 | L | open |
 | 5.5 | Activities tab and the activity editor; buttons editor (on-screen, hard keys, gestures) | P1 | L | open |
 | 5.6 | Devices tab: list with badges, device page, add device (infrared, Bluetooth, plugin), settings, tools | P1 | L | open |
-| 5.7 | Settings pages in the list and save-bar pattern, Remotes first | P1 | L | in progress (Add remote page for Harmony RF, Bluetooth LE and Sony BD remotes #437 open; the other Settings pages and the save-bar pattern open) |
+| 5.7 | Settings pages in the list and save-bar pattern, Remotes first | P1 | L | open |
 | 5.8 | State strip and repair sheet (needs 3.7, 3.8) | P1 | M | open |
-| 5.9 | Light theme, accessibility pass, language pass | P1 | M | in progress (six-language support of the new app #377 merged; light theme, accessibility and language passes over the screens open) |
-| 5.10 | Legacy interface and `frontend/` retired | P1 | S | open |
-| 5.11 | Android app in Tauri, replacing the Capacitor app (same app id and signing key, so it updates in place): Hub discovery and connect screen, haptics, volume keys | P1 | M | open |
-| 5.12 | Android extras, each a small native plugin: Quick Settings tile, home-screen widget, notification and lock-screen remote, deep links | P2 | L | open |
-| 5.13 | Desktop app in Tauri (Windows, macOS, Linux): the same app, discovery, tray menu, media keys, and the Hub and remote tools of 5.17 with no external scripts | P1 | L | open |
-| 5.14 | Size budget measured at each release; nothing loaded from the internet to draw a screen; first on today's interface: load only the chosen language, and the remote preview's wasm only where it is used | P1 | S | open |
+| 5.9 | Light theme, accessibility pass, language pass | P1 | M | open |
+| 5.10 | Legacy interface retired | P1 | S | open |
+| 5.11 | Android: Hub discovery and connect screen, haptics, volume keys | P1 | M | open |
+| 5.12 | Android extras: Quick Settings tile, home-screen widget, notification and lock-screen remote, deep links | P2 | L | open |
+| 5.13 | Desktop app (macOS first, then Windows and Linux): the same app in a window, discovery, tray menu, media keys | P2 | L | open |
+| 5.14 | Size budget measured at each release; nothing loaded from the internet to draw a screen | P1 | S | open |
 | 5.15 | Every interface text behind translation keys, six languages (machine translated, human review later) | P1 | M | done (#235); human review open |
-| 5.16 | Proof of concept: the Remote tab in Tauri on Linux, Windows and Android against a Hub; Hub API calls through the Tauri HTTP plugin; mDNS discovery on Android; size served by the Hub measured | P1 | S | open |
-| 5.17 | Rust library for the device tools, also built as a command-line tool: discovery, USB (Hub and remote), firmware, Wi-Fi over USB, backup and restore, deploy and update, the Linux 6.18 install, the stock configuration import; ported from the Python tools one at a time, each tested on a Hub and a remote before its script is retired | P1 | L | in progress (#370: hng-core and the hng command line, M0) |
-| 5.18 | iOS app in Tauri (needs an Apple developer account; until then the Hub's page on the home screen) | P2 | M | open |
-| 5.19 | Signing and distribution: Windows (SignPath Foundation, free for open-source projects), Android APKs on the releases, macOS unsigned with a guide until there is an Apple developer account | P1 | S | open |
 
 ## Phase 6. Setup and operations
 
@@ -236,22 +204,41 @@ version.
 
 | Id | Task | Pri | Size | Status |
 |---|---|---|---|---|
-| 6.1 | Deploy and update with a preflight (space, versions, reachability), staged files, verified switch-over and automatic roll back, on Hub and remote | P1 | L | in progress (signed updates, verify then install #197, atomic remote install #198, remote falls back to `remote_ui.bak` #199, deploy dry run #61, real update state and service restart #249, #326, #328, room check before writing #322, #323, #324, Ed25519 checks #254, #276, kernel checksum check #344, power-loss warning #393; automatic roll back of a Hub update open) |
+| 6.1 | Deploy and update with a preflight (space, versions, reachability), staged files, verified switch-over and automatic roll back, on Hub and remote | P1 | L | in progress (signed updates, verify then install #197, atomic remote install #198, deploy dry run, real update state and service restart #249, Ed25519 checks #254, #276; automatic roll back open) |
 | 6.2 | One guided installer for the first install (root, back up, install, migrate stock configuration) with a dry run | P1 | L | open |
 | 6.3 | Setting up a factory-fresh Hub without a Logitech account: research, then document or automate | P2 | M | not needed: Harmony-NG installs on a factory-fresh Hub with no Logitech account the same way as on a set-up Hub |
-| 6.4 | Infrared encoder coverage: list of protocols seen in the stock database against the encoder, add the missing common ones | P1 | M | done (Samsung and Toshiba #47, Sky 28 Bit #279, stock polarity #282, START once #283, RC5 toggle #286, press frames as stock #288, #353, all 631 protocols of the stock IR archive #371); left from the #371 review: the gap between parts hides leading spaces in 5 protocols |
-| 6.5 | Code import from more formats (Pronto, Flipper, LIRC, pasted lists) with a preview that explains what was skipped | P1 | M | in progress (learning from the Hub's IR receiver #98, #291, capture mode #104; Pronto, Flipper, LIRC and SmartIR import in the IR wizard; SmartIR AC and Broadlink Base64 #347; a preview of what was skipped open) |
-| 6.6 | Backup and restore: one bundle, checked before restore, secrets left out unless asked | P1 | M | in progress (`backup_hub.py`, complete archives only #131; remote backup #72; import checked before it is applied #195; slot table restore #277; import/export slot #400) |
+| 6.4 | Infrared encoder coverage: list of protocols seen in the stock database against the encoder, add the missing common ones | P1 | M | in progress (Samsung, Toshiba, Saitek, Sky 28 Bit encoders #279; stock polarity #282; START played once #283; press frames as stock #288 in review; no coverage list yet) |
+| 6.5 | Code import from more formats (Pronto, Flipper, LIRC, pasted lists) with a preview that explains what was skipped | P1 | M | open |
+| 6.6 | Backup and restore: one bundle, checked before restore, secrets left out unless asked | P1 | M | in progress (`backup_hub.py`; import checked before it is applied #195; slot table restore #277; USB storage restore in #250) |
 | 6.7 | Hub tests on the real MIPS binaries under emulation in CI | P2 | L | open |
-| 6.8 | Reproducible builds with pinned toolchains and published checksums | P2 | M | in progress (BTstack pinned #69, web UI archives without time stamps #141, BearSSL and BusyBox in the repository #312, reproducible BusyBox #323; toolchain upgrade to Bootlin 2026.08-1 #367 merged; published checksums open) |
-| 6.9 | Return to stock: one documented, tested command for Hub and remote | P2 | M | in progress (`restore_stock.py`, `factory_reset.py`, `rollback_kernel6.py` for 6.18 Hubs #309, #396; no end-to-end test) |
+| 6.8 | Reproducible builds with pinned toolchains and published checksums | P2 | M | open |
+| 6.9 | Return to stock: one documented, tested command for Hub and remote | P2 | M | in progress (`restore_stock.py`, `factory_reset.py`; no end-to-end test) |
 | 6.10 | Container image that installs and updates a Hub for users without a development machine | P2 | M | open |
-| 6.11 | Recovery when the Hub is on no network: Wi-Fi set over USB from a computer, as the stock firmware did | P1 | M | done (#234, #236); emergency boot path and an Ethernet adapter on the port not yet tested on hardware; on 6.18 also after a factory reset (#396, not yet tested on hardware) |
-| 6.12 | Free flash on the Hub: one copy of the SSH server, stock resources that can be emptied | P1 | S | done (#239, #246, #254, #255, #258, #264) |
+| 6.11 | Recovery when the Hub is on no network: Wi-Fi set over USB from a computer, as the stock firmware did | P1 | M | done (#234, #236); emergency boot path and an Ethernet adapter on the port not yet tested on hardware |
+| 6.12 | Free flash on the Hub: one copy of the SSH server, stock resources that can be emptied | P1 | S | done (#239, #246, #254, #258, #264) |
 | 6.13 | RF protocol version exchanged between Hub and remote, so mixed versions are detected | P2 | M | open (deferred in #220) |
-| 6.14 | Allow OTA using dev/beta builds, OTA from PRs: an update channel besides the releases, so a Hub and its remotes can take a development or beta build, or the build of a pull request, for testing | P2 | M | done (beta channel #305, development builds #329, keys and Environment #405; nightly builds published on `ota-dev`); not yet installed on a Hub |
-| 6.15 | Linux 6.18 system for the Hub and the screen remotes: kernel, root file system, install and roll back tools | P1 | L | in progress (Hub: base of v4.0.0, #308, #309, #310, #332, #335, #344, #345, #363, #390, #393, #396; screen remotes: experimental, installed by hand, #365; toolchain upgrade to the 64-bit time platform #367 merged (the final 4.0.0 is its first release, not yet released), its transition release #416 merged, its development builds over the air #417 merged; stock assets and boot support on the screen remotes' 6.18 #421 merged; RF startup fix #410 merged; fix for the Hub panics during AR9330 radio resets #435 merged; IPv6 as a kernel module, for a Matter bridge plugin, #438 open; smaller kernels #442, smaller root file systems #443, USB storage and USB Wi-Fi as kernel module packages #444 and the screen remotes' stock root squashfs mounted without a UBIFS attempt #445, all open; the shared C library in the screen remotes' 6.18 root file system and a smaller `remote_ui` sent to them over RF #446 open; #365, #390, #393, #396, #410, #416 not yet tested on hardware) |
-| 6.16 | Harmony Pro 2400 support: LAN rooting, Linux 6.18, install guide | P2 | M | done (LAN rooting, Linux 6.18 and install guide #397; Ethernet bridge in BusyBox #357); #397 not yet tested on hardware |
+| 6.14 | Allow OTA using dev/beta builds, OTA from PRs: an update channel besides the releases, so a Hub and its remotes can take a development or beta build, or the build of a pull request, for testing | P2 | M | open (a configurable update source is in #250, in review) |
+
+## Items of issue #17
+
+The TODO list of #17 as it stood on 2026-11-18, with its status and where each item lives in this
+roadmap.
+
+| #17 item | Status | Task |
+|---|---|---|
+| Hygiene: documentation fully up to date and reviewed | done | 0.3 |
+| Hygiene: OpenAPI up to date and reviewed | done | 0.4 |
+| Hygiene: tests complete for all features and parts | done in #17; a coverage map is still open | 0.5 |
+| Hygiene: code review | done | 0.1, 0.2 |
+| Feature: plugin system | done (#243, #253) | 1.1, 1.2 |
+| Feature: bi-directional communication between Elite/Hub and MQTT (smart home control on the Elite and the Hub) | open | 4.3, 4.6 |
+| Feature: better press, release and hold for every input (Bluetooth remote, RF remote, web, Android) and output (IR, Bluetooth, MQTT) | in progress (#110, #207-#210) | 2.1, 2.2, 2.3 |
+| Feature: the new frontend reaches parity with the legacy interface, or a new unified UI | open | 5.1 |
+| Feature: reduce flash wear and SPI contention (Hub and Linux RF remotes) | done (#106) | |
+| Feature: full Elite physical button navigation | done (506794a) | |
+| Feature: no Elite update image on the Hub's flash; downloaded to `/tmp` only for an update | done (#108) | |
+| Bug: Elite screen turns off and on again at the first display timeout, off only after two (2.2.1) | done (#251) | 0.9 |
+| Docs: README screenshots of the new Elite interface after #36 | done (#248) | 0.10 |
 
 ## Dependencies
 
@@ -260,7 +247,7 @@ version.
 1 Plugins ──(1.4, 1.5 reply and state)──┐
 2 Keys ─────(2.3 command classes)───────┼──> 3 Engine ──(3.5, 3.7)──> 4 Home Assistant
                                         │         └─────(3.7, 3.8)──> 5.8 State and repair screens
-5 One app (5.2 to 5.7) can start now ───┘
+5 One app (5.1 to 5.7) can start now ───┘
 6 Setup and operations: independent
 ```
 
@@ -270,7 +257,7 @@ once; phase 5 delivered screen by screen along the way.
 
 ## Not planned
 
-- Running the stock Logitech engine next to Harmony-NG, or patching stock binaries.
+- Running the stock Logitech engine next to HarmonyNG, or patching stock binaries.
 - Cloud services, accounts or telemetry of any kind.
 - Absolute values on keys (a volume level, a brightness percentage): remote keys are steps.
 - Support for Hub firmware other than the versions the install guide names, until someone can
@@ -278,8 +265,8 @@ once; phase 5 delivered screen by screen along the way.
 
 ## Tracking
 
-The roadmap is the plan; the project board ("Harmony-NG", linked to this repository) holds the
-state.
+The roadmap is the plan; the project board ("Harmony-NG", owned by the maintainer and linked to
+this repository) holds the state.
 
 - **Board items:** every open task is a draft item titled `[<id>] <task>` (for example
   `[2.5] Long press on hard keys and on-screen buttons`), with the fields Status (Backlog, Ready,
@@ -287,8 +274,9 @@ state.
 - **Issues only when needed:** a draft item becomes an issue when someone starts the work or it
   needs a written decision. Discussion otherwise happens on Discord. Pull requests reference the
   issue (`Refs #<issue>`).
-- **This document** changes when a task is added, dropped or moved between phases, or changes
-  hands. The live status is on the board; the Status column here is refreshed at releases.
+- **Issue #17** is replaced by this document and the board; its items are mapped above.
+- **This document** changes by pull request when a task is added, dropped or moved between
+  phases. The live status is on the board; the Status column here is refreshed at releases.
 
 ## Changes to this roadmap
 
@@ -298,38 +286,3 @@ state.
 | 0.2 | 2026-11-18 | Status of every task after v2.4.2 and the work merged since; items of #17 with their status; tasks 0.13, 2.13, 4.9, 5.15, 6.11, 6.12, 6.13 added; tracking on the project board with draft items instead of one issue per task |
 | 0.3 | 2026-11-24 | Task 3.7 says that `device_command` covers commands from every source (web UI and API sends give no event today); tasks 4.10 and 6.14 added from the board |
 | 0.4 | 2026-11-24 | Task 2.14 (key layers) added with its pull request |
-| 0.5 | 2026-11-30 | Phase 5 after discussion #314: task 5.1 done (new app, Svelte 5, Tauri 2, Rust library for the device tools, `docs/UI_DESIGN.md`); tasks 5.2, 5.10 to 5.14 updated; tasks 5.16 to 5.19 added; 5.13 raised to P1 |
-| 0.6 | 2026-12-02 | Task 3.1 in progress: design proposal `docs/ACTIVITY_FSM_DESIGN.md` |
-| 0.7 | 2026-12-06 | Phase 4 after discussion #351: 4.3 done (#380), 4.4 and 4.5 in progress, steps of the plan and who works on them; 3.5 stays with phase 3; the integration is WebSocket only; this document changes without a pull request |
-| 0.8 | 2026-12-06 | Checked against every merged pull request: PR numbers added to the task statuses; 2.8, 5.2, 5.3, 6.5, 6.6, 6.8 in progress, 2.14 and 6.14 done; 6.4 credits #47 for the Samsung and Toshiba encoders; issue #17 rows updated; "Where the project stands" up to v4.0.0. Related pull requests carry a line pointing here and a `roadmap: phase N` label |
-| 0.9 | 2026-12-06 | 1.4 and 1.5 back to open (no pull request implements them); 2.8 and 6.4 done (#392; #371) |
-| 0.10 | 2026-12-06 | Tasks 1.11 (device model, done), 6.15 (Linux 6.18 system, in progress) and 6.16 (Harmony Pro 2400, in progress) added; IR learning recorded in 6.5; done rows whose pull requests still wait for a Hub test say "not yet tested on hardware" |
-| 0.11 | 2026-12-06 | Pull requests of the integration's repository checked: 4.5 records the export step merged (ha-harmony-ng #84); 4.8 in progress (ha-harmony-ng #43, #46; #86 open) |
-| 0.12 | 2026-12-06 | 4.7 is the integration's task, worded with what is done and what is left: in progress (ha-harmony-ng #8, #16); power switch and input select need 3.5 |
-| 0.13 | 2026-12-06 | 4.8 done (ha-harmony-ng #86 merged) |
-| 0.14 | 2026-12-06 | 6.16 done (#397 merged: Harmony Pro 2400 LAN rooting, Linux 6.18, install guide); not yet tested on hardware |
-| 0.15 | 2026-12-06 | Cleanup references to issue #17 |
-| 0.16 | 2026-12-07 | Open pull requests recorded: 1.1 on-demand plugins (#411), 6.15 RF startup fix on Linux 6.18 (#410); no status changed |
-| 0.17 | 2026-12-07 | 6.15 records the RF startup fix on Linux 6.18 merged (#410), not yet tested on hardware; 6.15 stays in progress |
-| 0.18 | 2026-12-07 | Open pull request recorded: 6.15 the transition release to the 64-bit time platform, the step before the toolchain upgrade #367 (#416); no status changed |
-| 0.19 | 2026-12-07 | Open pull request recorded: 6.15 development builds over the air for the 64-bit time platform, the build pipeline part of #367 (#417); no status changed |
-| 0.20 | 2026-12-08 | 5.2 records the Hub WebSocket client and live store merged (#374); 5.2 stays in progress |
-| 0.21 | 2026-12-08 | Open pull requests recorded: 2.11 in progress (Favorites page per activity, #421); #421 also recorded in 4.6 (remote device limit 16 to 32) and 6.15 (stock assets and boot support on the screen remotes' Linux 6.18); 3.4 and 3.5 record the proposed device state formats (#420) and stay open |
-| 0.22 | 2026-12-08 | 3.4 and 3.5 in progress: the device state formats merged (#420), the code open; open pull requests recorded: 4.4 the bridge, catalog and Home Assistant devices on the Hub (#423), 1.1 optional commands in plugin manifests (#422) |
-| 0.23 | 2026-12-09 | 6.15 records the development builds over the air for the 64-bit time platform merged (#417); 6.15 stays in progress |
-| 0.24 | 2026-12-09 | Open pull request recorded: device state, part 1 (#424): 3.4 records the module with the Bluetooth link and network probe sources and stays in progress; 3.7 in progress (the `device_state` event, `device_command` open) |
-| 0.25 | 2026-12-09 | 6.15 records the transition release to the 64-bit time platform merged (#416), not yet tested on hardware; 6.15 stays in progress (toolchain upgrade #367 open) |
-| 0.26 | 2026-12-10 | 1.1 records the optional commands in plugin manifests merged (#422); 1.1 stays done. 5.2 records the design tokens, theme and base components merged (#375); 5.2 stays in progress |
-| 0.27 | 2026-12-10 | 5.2 records the overlay and feedback components merged (#376), 5.3 the router, navigation and app shell merged (#378); both stay in progress. 5.9 in progress: the six-language support of the new app merged (#377) |
-| 0.28 | 2026-12-10 | Open pull request recorded: 5.2 the new app served by the Hub at `/app/`, next to the legacy web UI (#430); 5.2 stays in progress |
-| 0.29 | 2026-12-10 | Open pull request recorded: 6.15 the fix for the Hub panics during AR9330 radio resets on Linux 6.18 (#435, issue #426); 6.15 stays in progress |
-| 0.30 | 2026-12-10 | #421 merged: 2.11 done (Favorites page per activity with its editor); 4.6 in progress (remote device limit 16 to 32; the Home Assistant keys open); 6.15 records the stock assets and boot support on the screen remotes' Linux 6.18 and stays in progress |
-| 0.31 | 2026-12-10 | #424 merged (device state, part 1): 3.4 done (the module with the Bluetooth link and network probe sources, `GET /api/device-state`), not yet tested on hardware; 3.7 records the `device_state` event merged and stays in progress (`device_command` open). 6.15 records the fix for the Hub panics during AR9330 radio resets merged (#435, issue #426) and stays in progress |
-| 0.32 | 2026-12-10 | #367 merged (toolchain upgrade to Bootlin 2026.08-1, the 64-bit time platform): 6.8 records it and stays in progress (published checksums open); 6.15 records it and stays in progress (the final 4.0.0, its first release, not yet released) |
-| 0.33 | 2026-12-11 | Open pull request recorded: device state, part 2 (#436): 3.5 records the reports of the `ha` source and the capability `device_state_reports` and stays in progress (reports of the `plugin` source wait on 1.5) |
-| 0.34 | 2026-12-11 | Open pull request recorded: 5.7 in progress, the Add remote page of the new app's Settings for Harmony RF, Bluetooth LE and Sony BD remotes (#437, with the PS3 BD Remote bridge and Bluetooth pairing from the remote, which fit no task) |
-| 0.35 | 2026-12-11 | Open pull request recorded: 6.15 IPv6 built as a kernel module on Linux 6.18, for a Matter bridge plugin (#438); 6.15 stays in progress |
-| 0.36 | 2026-12-11 | Open pull requests recorded in 6.15: smaller Hub and Elite kernels (#442), smaller root file systems (#443), USB storage and USB Wi-Fi as kernel module packages (#444), the screen remotes' stock root squashfs mounted without a UBIFS attempt (#445); 6.15 stays in progress |
-| 0.37 | 2026-12-11 | Open pull request recorded in 6.15: the shared C library in the screen remotes' Linux 6.18 root file system and a smaller `remote_ui` sent to them over RF (#446); 6.15 stays in progress |
-| 0.38 | 2026-12-11 | #423 merged: 4.4 records the bridge and catalog, Home Assistant devices on the Hub and the device limit 32 to 96, not yet tested on hardware; 4.4 stays in progress (the `ha` transport and legacy web UI open) |
-| 0.39 | 2026-12-12 | Open pull request recorded: 3.7 records the proposed `device_command` event formats (#453, `docs/API.md` section 14) and stays in progress (the `device_command` code open) |

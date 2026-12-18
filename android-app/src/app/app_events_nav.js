@@ -1,7 +1,6 @@
 import { HarmonyClient } from '../api.js';
 import { getSavedHubs, saveHub, deleteHub, getActiveHub, setActiveHubId } from '../storage.js';
 import { RemoteEngine } from '../remote-engine.js';
-import { bindBtPagesToProfile, readBtPages } from './bt_pages_ui.js';
 import {
   getHarmonyManufacturers,
   searchHarmonyManufacturers,
@@ -19,7 +18,7 @@ import {
   safeImportName
 } from '../irdb.js';
 import { t, setLanguage, getInitialLanguage, tf, tfHtml } from '../i18n.js';
-import { pluginInputValue, pluginDefaultCommands } from './plugin_fields.js';
+import { pluginInputValue } from './plugin_fields.js';
 import iconMetadata from '../icon-metadata.json';
 import {
   initIconCache,
@@ -383,8 +382,44 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
         if (pCustom) pCustom.style.display = (mode === 'custom') ? 'block' : 'none';
       });
     });
-    document.getElementById('plugPresetsFilter')?.addEventListener('input', () => this.filterPluginPresets());
-    document.getElementById('btnPlugAddAllPresets')?.addEventListener('click', () => this.addPluginDefaultPresets());
+    document.getElementById('plugPresetsFilter')?.addEventListener('input', () => {
+      const dev = (this.inventory.devices || []).find(d => String(d.id) === String(document.getElementById('manageDeviceSelect')?.value));
+      if (dev) this.renderPluginPresetsList(dev);
+    });
+    document.getElementById('btnPlugAddAllPresets')?.addEventListener('click', async () => {
+      const devId = this.selectedIrDeviceId || document.getElementById('manageDeviceSelect')?.value;
+      const dev = (this.inventory.devices || []).find(d => String(d.id) === String(devId));
+      if (!dev) return;
+      const pluginId = dev.plugin || (dev.type && dev.type.startsWith('plugin:') ? dev.type.substring(7) : '');
+      const plug = (this.installedPlugins || []).find(p => p.id === pluginId);
+      const defCmds = plug?.device_definition?.default_commands || [];
+      const existingNames = new Set((dev.commands || []).map(c => (typeof c === 'string' ? c : c.name || '').toLowerCase()));
+      const toAdd = defCmds.filter(c => !existingNames.has(c.name.toLowerCase()));
+      if (toAdd.length === 0) return alert(t('plg_all_cmds_added'));
+      const btn = document.getElementById('btnPlugAddAllPresets');
+      if (btn) btn.textContent = t('plg_adding');
+      try {
+        for (const c of toAdd) {
+          // JSON, not the form saveLearnedCommand sends: a form cannot carry the range array
+          await this.client.postJson('/api/command-save', {
+            deviceId: String(dev.id),
+            name: c.name,
+            raw: c.keyCode,
+            mode: 'plugin',
+            ...(Array.isArray(c.range) ? { range: c.range } : {}),
+            ...(c.irKeyCode ? { irKeyCode: c.irKeyCode } : {}),
+            ...(c.irWhen ? { irWhen: c.irWhen } : {})
+          });
+        }
+        await this.refreshData();
+        const updatedDev = (this.inventory.devices || []).find(d => String(d.id) === String(dev.id));
+        if (updatedDev) this.updateStudioDeviceView(updatedDev);
+      } catch (err) {
+        alert(t('failed_to_save', 'Failed to save: ') + err.message);
+      } finally {
+        if (btn) btn.textContent = t('plg_add_all');
+      }
+    });
     document.getElementById('btnTestPlugCustom')?.addEventListener('click', async () => {
       const devId = this.selectedIrDeviceId || document.getElementById('manageDeviceSelect')?.value;
       const name = document.getElementById('plugCustomCmdName')?.value.trim();
@@ -451,12 +486,10 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
           if (typeof this.updateDeviceStudioPluginTypes === 'function') {
             this.updateDeviceStudioPluginTypes();
           }
-          const editDev = this.studioView(dev);
-          const isPlugin = !!(editDev.plugin || (editDev.type &&
-            (editDev.type.startsWith('plugin:') || this.getPluginForType(editDev.type))));
-          const isBt = (editDev.type === 'BT' || editDev.type === 'Bluetooth' || editDev.isBt);
-          const isMqtt = (editDev.type === 'MQTT' || editDev.mqttEnabled);
-          const isIr = !isPlugin && !isBt && !isMqtt && !this.isNetDevice(editDev);
+          const isPlugin = !!(dev.plugin || (dev.type && (dev.type.startsWith('plugin:') || this.getPluginForType(dev.type))));
+          const isBt = (dev.type === 'BT' || dev.type === 'Bluetooth' || dev.isBt);
+          const isMqtt = (dev.type === 'MQTT' || dev.mqttEnabled);
+          const isIr = !isPlugin && !isBt && !isMqtt && !this.isNetDevice(dev);
           const devEditBtBox = document.getElementById('devEditBtReconnectBox');
           if (devEditBtBox) devEditBtBox.style.display = isBt ? 'block' : 'none';
           const devEditTimingsBox = document.getElementById('devEditTimingsBox');
@@ -492,7 +525,7 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
             }
             typeInp.value = opt ? opt.value : targetTypeVal;
             if (typeof this.handleEditDeviceTypeChanged === 'function') {
-              this.handleEditDeviceTypeChanged(typeInp.value, { ...dev, config: dev.plugins?.[dev.plugin] || dev.config });
+              this.handleEditDeviceTypeChanged(typeInp.value, dev.config || dev);
             }
           }
           if (mfgInp) mfgInp.value = dev.manufacturer || '';
@@ -545,7 +578,7 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
         const sel = document.getElementById('manageDeviceSelect');
         const devId = this.selectedIrDeviceId || sel?.value;
         const curDev = (this.inventory?.devices || []).find(d => String(d.id) === String(devId));
-        this.handleEditDeviceTypeChanged(val, curDev ? { ...curDev, config: curDev.plugins?.[curDev.plugin] || curDev.config } : null);
+        this.handleEditDeviceTypeChanged(val, curDev?.config || curDev);
       }
     });
     document.getElementById('btnSaveDevDetails')?.addEventListener('click', async () => {
@@ -569,10 +602,9 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
       const pmrText = (document.getElementById('devPressMinRepeats')?.value ?? '').trim();
       const pmr = parseInt(pmrText, 10);
       const pao = document.getElementById('devIsPowerAlwaysOn')?.checked ? 1 : 0;
-      /* only the selected IR transport exposes a blaster choice */
+      /* only an IR device has the blaster choice: others keep their saved port */
       const blasterShown = document.getElementById('curDevBlasterBox')?.style.display !== 'none';
       const portVal = parseInt(document.getElementById('curDevPortSelect')?.value, 10);
-      const controlPort = Number.isInteger(portVal) && portVal >= 0 && portVal <= 7 ? portVal : undefined;
       const hideOnRemote = Boolean(document.getElementById('devHideOnRemote')?.checked);
       const hideInDevicesTab = Boolean(document.getElementById('devHideInDevicesTab')?.checked);
       const btHost = document.getElementById('curDevBtHost')?.value.trim();
@@ -594,33 +626,7 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
       let pluginDef = this.getPluginForType(type) || (curDev?.plugin ? (this.installedPlugins || []).find(p => p.id === curDev.plugin) : null);
       let pluginId = curDev?.plugin || pluginDef?.id || (type && type.startsWith('plugin:') ? type.substring(7) : null);
       let pluginCfg = null;
-      let pluginsCfg = null;
-      const cfgCards = document.querySelectorAll('#editDevPluginConfigWrap .plug-cfg-card[data-plugin-id]');
-      if (cfgCards.length > 0 && (curDev?.plugins || cfgCards.length > 1)) {
-        pluginsCfg = curDev?.plugins ? { ...curDev.plugins } : {};
-        cfgCards.forEach(card => {
-          const pid = card.getAttribute('data-plugin-id');
-          if (!pid) return;
-          const pfx = (pid === pluginId) ? 'edit_plug_cfg_' : `edit_plug_cfg_${pid}__`;
-          const cfg = {};
-          card.querySelectorAll(`[id^="${pfx}"]`).forEach(inp => {
-            cfg[inp.id.slice(pfx.length)] = pluginInputValue(inp);
-          });
-          const plug = (this.installedPlugins || []).find(p => p.id === pid);
-          if (plug?.device_definition?.config_fields) {
-            for (const f of plug.device_definition.config_fields) {
-              if (cfg[f.key] === undefined || cfg[f.key] === '') {
-                const el = document.getElementById(`${pfx}${f.key}`);
-                const val = el ? el.value : undefined;
-                if (val !== undefined && val !== '') cfg[f.key] = (f.type === 'number') ? Number(val) : val;
-                else if (f.default !== undefined) cfg[f.key] = f.default;
-              }
-            }
-          }
-          pluginsCfg[pid] = cfg;
-          if (pid === pluginId) pluginCfg = cfg;
-        });
-      } else if (pluginId) {
+      if (pluginId) {
         pluginCfg = {};
         document.querySelectorAll('[id^="edit_plug_cfg_"]').forEach(inp => {
           const key = inp.id.replace('edit_plug_cfg_', '');
@@ -658,7 +664,6 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
           type: type || undefined,
           plugin: pluginId || undefined,
           config: pluginCfg || undefined,
-          plugins: pluginsCfg || undefined,
           manufacturer: mfg || undefined,
           model: model || undefined,
           icon: icon || undefined,
@@ -668,7 +673,7 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
           powerOnDelay: isNaN(pod) ? 1500 : pod,
           pressMinRepeats: timingsShown ? (pmrText === '' ? '' : pmr) : undefined,
           isPowerAlwaysOn: pao,
-          controlPort: blasterShown ? controlPort : undefined,
+          controlPort: (blasterShown && !isNaN(portVal)) ? portVal : undefined,
           hideOnRemote,
           hideInDevicesTab,
           bdaddr: btHost || undefined,
@@ -688,16 +693,9 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
     });
 
     // Bluetooth Host Pairing Controls on Device Setup
-    bindBtPagesToProfile(document.getElementById('curDevBtPairProfile'), document.getElementById('curDevBtPairPages'));
     document.getElementById('btnCurDevBtStartPair')?.addEventListener('click', async () => {
       const devId = this.selectedIrDeviceId;
       if (!devId) return;
-      const pairProfile = document.getElementById('curDevBtPairProfile')?.value || 'keyboard';
-      const pairPages = readBtPages(document.getElementById('curDevBtPairPages'));
-      if (pairProfile !== 'ps3' && !pairPages.length) {
-        showToast(t('bt_pages_none'), 'error');
-        return;
-      }
       const helpBox = document.getElementById('curDevBtPairHelp');
       const statusMsg = document.getElementById('curDevBtPairStatusMsg');
       const startBtn = document.getElementById('btnCurDevBtStartPair');
@@ -709,7 +707,7 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
         const initialBtSt = await this.client.getBtStatus().catch(() => null);
         const initialHosts = new Set(((initialBtSt?.hosts) || []).map(h => (h.addr || '').toLowerCase()));
         const profile = document.getElementById('curDevBtPairProfile')?.value || 'keyboard';
-        await this.client.setBtPairing(true, 'Harmony Keyboard', devId, profile, pairPages);
+        await this.client.setBtPairing(true, 'Harmony Keyboard', devId, profile);
         if (profile === 'ps3') showToast(t('bt_discoverable_ps3'), 'success');
 
         // Start polling for pairing completion. The poll follows pairing mode (host.pairing): a PIN
@@ -934,18 +932,9 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
       if (stat) stat.textContent = t('testing_signal');
       try {
         if (raw.startsWith('0000 ') || raw.startsWith('0000')) {
-          /* as a tap of the saved command: the device's pressMinRepeats (none: 3), and the command's own
-           * Emitter Port, then the device's IR port (none: all) */
-          const dev = (this.inventory?.devices || []).find(d => String(d.id) === String(devId));
-          const port = Number(document.getElementById('editCmdPort')?.value) || dev?.controlPort || 7;
-          await this.client.blastPronto(raw, devId, port, dev?.pressMinRepeats);
+          await this.client.blastPronto(raw, devId);
         } else {
-          const modal = document.getElementById('cmdEditModal');
-          const opts = {};
-          if (modal?.dataset?.commandId) opts.commandId = modal.dataset.commandId;
-          if (modal?.dataset?.transport) opts.transport = modal.dataset.transport;
-          if (modal?.dataset?.plugin) opts.plugin = modal.dataset.plugin;
-          await this.client.sendCommand(devId, document.getElementById('editCmdName')?.value.trim(), 'tap', opts);
+          await this.client.sendCommand(devId, document.getElementById('editCmdName')?.value.trim());
         }
         if (stat) stat.innerHTML = `<span style="color:var(--success)">✓ ${t('blasted_successfully')}</span>`;
       } catch (err) {
@@ -986,10 +975,8 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
           payloadData.repeats = repeats;
           payloadData.port = port;
         }
-        // a command of a combined device keeps the transport (and plugin) it was opened with
-        if (modal?.dataset?.commandId) payloadData.commandId = modal.dataset.commandId;
+        // a command of a combined device keeps the transport it was opened with
         if (modal?.dataset?.transport) payloadData.transport = modal.dataset.transport;
-        if (modal?.dataset?.plugin) payloadData.plugin = modal.dataset.plugin;
         await this.client.saveLearnedCommand(payloadData);
         if (stat) stat.innerHTML = `<span style="color:var(--success)">✓ ${t('saved_status')}</span>`;
         setTimeout(() => {
@@ -1017,54 +1004,5 @@ export class HarmonyAppEventsNav extends HarmonyAppIconPicker {
       await this.refreshData();
       this.renderIrView();
     });
-  }
-
-  /* "+ Add defaults" in a plugin device's editor: the default_commands of the plugin the studio
-     shows that the device does not have yet, each with its range and infrared alternative */
-  async addPluginDefaultPresets() {
-    const devId = this.selectedIrDeviceId || document.getElementById('manageDeviceSelect')?.value;
-    const dev = (this.inventory.devices || []).find(d => String(d.id) === String(devId));
-    if (!dev) return;
-    // the plugin the studio shows: on a combined device with two plugins, the one in view (its
-    // commands go to it through withCommandTransport), not the device's first plugin
-    const view = this.studioView ? this.studioView(dev) : dev;
-    const pluginId = view.plugin || (view.type && String(view.type).startsWith('plugin:') ? String(view.type).substring(7) : '');
-    const plug = (this.installedPlugins || []).find(p => p.id === pluginId);
-    const defCmds = pluginDefaultCommands(plug);
-    if (defCmds.length === 0) return alert(t('plg_no_default_cmds'));
-    const existingNames = new Set((dev.commands || []).map(c => (typeof c === 'string' ? c : c.name || '').toLowerCase()));
-    const toAdd = defCmds.filter(c => !existingNames.has(c.name.toLowerCase()));
-    if (toAdd.length === 0) return alert(t('plg_all_cmds_added'));
-    const btn = document.getElementById('btnPlugAddAllPresets');
-    if (btn) btn.textContent = t('plg_adding');
-    try {
-      for (const c of toAdd) {
-        // JSON, not the form saveLearnedCommand sends: a form cannot carry the range array
-        // withCommandTransport: on a combined device, the plugin transport the studio shows
-        await this.client.postJson('/api/command-save', this.client.withCommandTransport({
-          deviceId: String(dev.id),
-          name: c.name,
-          raw: c.keyCode,
-          mode: 'plugin',
-          ...(Array.isArray(c.range) ? { range: c.range } : {}),
-          ...(c.irKeyCode ? { irKeyCode: c.irKeyCode } : {}),
-          ...(c.irWhen ? { irWhen: c.irWhen } : {})
-        }));
-      }
-      await this.refreshData();
-      const updatedDev = (this.inventory.devices || []).find(d => String(d.id) === String(dev.id));
-      if (updatedDev) this.updateStudioDeviceView(updatedDev);
-    } catch (err) {
-      alert(t('failed_to_save', 'Failed to save: ') + err.message);
-    } finally {
-      if (btn) btn.textContent = t('plg_add_all');
-    }
-  }
-
-  /* The presets filter box: the list again, for the plugin the studio shows (a combined device
-     with two plugins), as when the device opened */
-  filterPluginPresets() {
-    const dev = (this.inventory.devices || []).find(d => String(d.id) === String(document.getElementById('manageDeviceSelect')?.value));
-    if (dev) this.renderPluginPresetsList(this.studioView ? this.studioView(dev) : dev);
   }
 }

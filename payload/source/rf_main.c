@@ -8,10 +8,8 @@
 #include "rf_api.h"
 #include "rf_config_push.h"
 #include "rf_help.h"
-#include "rf_sleep.h"
 #include "rf_push_queue.h"
 #include "atomic_file.h"
-#include "hub_log.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,10 +24,10 @@
 #include <time.h>
 #include "cJSON.h"
 
-/* RF_MSG_DEVICE_CMD_INDEX payload: [0..3] device id, [4] command index, [5..24] name prefix.
+/* RF_MSG_DEVICE_CMD_INDEX payload: [0..9] device id, [10] command index, [11..24] name prefix.
    The index comes from the last config push; the name prefix guards against devices.json
-   or screen_buttons having changed since then. */
-static void enqueue_browsed_device_cmd(uint8_t slot, const uint8_t *payload) {
+   having changed since then. */
+static void enqueue_browsed_device_cmd(const uint8_t *payload) {
     char dev_id[8] = {0};
     char prefix[22] = {0};
     memcpy(dev_id, payload, 4);
@@ -38,7 +36,6 @@ static void enqueue_browsed_device_cmd(uint8_t slot, const uint8_t *payload) {
 
     char matched_full_id[64] = {0};
     char matched_cmd_name[64] = {0};
-    char matched_cmd_id[32] = {0};
     int found = 0;
 
     rf_devices_cache_lock();
@@ -49,69 +46,33 @@ static void enqueue_browsed_device_cmd(uint8_t slot, const uint8_t *payload) {
         cJSON_ArrayForEach(dev, devs_arr) {
             cJSON *jid = cJSON_GetObjectItem(dev, "id");
             if (!jid || !cJSON_IsString(jid) || strncmp(jid->valuestring, dev_id, 7) != 0) continue;
-            strncpy(matched_full_id, jid->valuestring, sizeof(matched_full_id) - 1);
+            const char *full_id = jid->valuestring;
+            cJSON *cmds = cJSON_GetObjectItem(dev, "commands");
+            int c = 0;
+            const char *cmd_name = NULL;
+            cJSON *cmd = NULL;
+            cJSON_ArrayForEach(cmd, cmds) {
+                cJSON *jn = cJSON_IsString(cmd) ? cmd : cJSON_GetObjectItem(cmd, "name");
+                if (jn && cJSON_IsString(jn) && strncmp(jn->valuestring, prefix, 20) == 0) {
+                    if (c == cmd_idx) { cmd_name = jn->valuestring; break; }
+                    if (!cmd_name) cmd_name = jn->valuestring; /* index moved: first name match */
+                }
+                c++;
+            }
+            if (full_id && cmd_name) {
+                strncpy(matched_full_id, full_id, sizeof(matched_full_id) - 1);
+                strncpy(matched_cmd_name, cmd_name, sizeof(matched_cmd_name) - 1);
+                found = 1;
+            }
             break;
         }
     }
     rf_devices_cache_unlock();
 
-    if (matched_full_id[0]) {
-        char sbtn_dev[64] = {0};
-        char sbtn_cmd[64] = {0};
-        char sbtn_cid[32] = {0};
-        char sbtn_tr[16] = {0};
-        char sbtn_plug[64] = {0};
-        int sbtn_res = get_remote_device_screen_button_ref(slot, matched_full_id, cmd_idx, prefix,
-                                                           sbtn_dev, sizeof(sbtn_dev), sbtn_cmd, sizeof(sbtn_cmd),
-                                                           sbtn_cid, sizeof(sbtn_cid),
-                                                           sbtn_tr, sizeof(sbtn_tr), sbtn_plug, sizeof(sbtn_plug));
-        if (sbtn_res == 1) {
-            strncpy(matched_full_id, sbtn_dev, sizeof(matched_full_id) - 1);
-            strncpy(matched_cmd_name, sbtn_cmd, sizeof(matched_cmd_name) - 1);
-            strncpy(matched_cmd_id, sbtn_cid, sizeof(matched_cmd_id) - 1);
-            found = 1;
-        } else if (sbtn_res < 0) {
-            rf_devices_cache_lock();
-            root = rf_get_devices_cache();
-            if (root) {
-                cJSON *devs_arr = cJSON_IsArray(root) ? root : cJSON_GetObjectItem(root, "devices");
-                cJSON *dev = NULL;
-                cJSON_ArrayForEach(dev, devs_arr) {
-                    cJSON *jid = cJSON_GetObjectItem(dev, "id");
-                    if (!jid || !cJSON_IsString(jid) || strcmp(jid->valuestring, matched_full_id) != 0) continue;
-                    cJSON *cmds = cJSON_GetObjectItem(dev, "commands");
-                    int c = 0;
-                    const char *cmd_name = NULL;
-                    const char *cmd_id = NULL;
-                    cJSON *cmd = NULL;
-                    cJSON_ArrayForEach(cmd, cmds) {
-                        cJSON *jn = cJSON_IsString(cmd) ? cmd : cJSON_GetObjectItem(cmd, "name");
-                        cJSON *jcid = cJSON_IsObject(cmd) ? cJSON_GetObjectItem(cmd, "id") : NULL;
-                        const char *cid_s = (jcid && cJSON_IsString(jcid)) ? jcid->valuestring : NULL;
-                        if (jn && cJSON_IsString(jn) && rf_label_matches_prefix(jn->valuestring, prefix)) {
-                            if (c == cmd_idx) { cmd_name = jn->valuestring; cmd_id = cid_s; break; }
-                            if (!cmd_name) { cmd_name = jn->valuestring; cmd_id = cid_s; } /* index moved: first name match */
-                        }
-                        c++;
-                    }
-                    if (cmd_name) {
-                        strncpy(matched_cmd_name, cmd_name, sizeof(matched_cmd_name) - 1);
-                        if (cmd_id) strncpy(matched_cmd_id, cmd_id, sizeof(matched_cmd_id) - 1);
-                        found = 1;
-                    }
-                    break;
-                }
-            }
-            rf_devices_cache_unlock();
-        }
-        if (found) {
-            RF_LOG(LOG_LEVEL_DEV, "[*] Device browser command: dev=%s idx=%d -> %s\n", matched_full_id, cmd_idx, matched_cmd_name);
-            enqueue_remote_device_cmd_ref(matched_full_id, matched_cmd_name, matched_cmd_id,
-                                          sbtn_res == 1 ? sbtn_tr : NULL, sbtn_res == 1 ? sbtn_plug : NULL);
-        }
-    }
-
-    if (!found) {
+    if (found) {
+        printf("[*] Device browser command: dev=%s idx=%d -> %s\n", matched_full_id, cmd_idx, matched_cmd_name);
+        enqueue_remote_device_cmd(matched_full_id, matched_cmd_name);
+    } else {
         printf("[-] Device browser command not found: dev=%s idx=%d name=%s\n", dev_id, cmd_idx, prefix);
     }
 }
@@ -158,12 +119,11 @@ void handle_rf_frame(const rf_frame_t *f) {
             const char *name = map_button_code(key_code >> 8, key_code & 0xFF);
             if (!name) name = btn_name[0] ? btn_name : "Unknown";
 
-            RF_LOG(LOG_LEVEL_DEV, "[*] BUTTON_PRESS: slot=%d code=0x%04X state=%s name=%s dev=%s\n",
+            printf("[*] BUTTON_PRESS: slot=%d code=0x%04X state=%s name=%s dev=%s\n",
                    slot, key_code, action, name, dev_id[0] ? dev_id : "none");
             /* Counts the key frames that did not arrive (rf_proto.h RF_KEY_COUNTER_OFF) */
             rf_key_note_event(slot, f->payload[RF_KEY_COUNTER_OFF], key_code, state, name);
             enqueue_remote_button(slot, name, action, dev_id);
-            if (!is_ota_busy()) rf_sleep_remote_heard(slot, 0);
 
             static uint32_t s_last_sync_ms = 0;
             uint32_t now_ms = (uint32_t)get_monotonic_ms();
@@ -184,12 +144,9 @@ void handle_rf_frame(const rf_frame_t *f) {
             break;
         }
 
-        case RF_MSG_DEVICE_CMD_INDEX: {
-            uint8_t slot = (f->dev_slot & 0x0F);
-            if (slot < 1 || slot > MAX_PAIRED_REMOTES) slot = 1;
-            enqueue_browsed_device_cmd(slot, f->payload);
+        case RF_MSG_DEVICE_CMD_INDEX:
+            enqueue_browsed_device_cmd(f->payload);
             break;
-        }
 
         case RF_MSG_HELP_REQUEST:
             rf_help_request(f);
@@ -197,10 +154,6 @@ void handle_rf_frame(const rf_frame_t *f) {
 
         case RF_MSG_HELP_ANSWER:
             rf_help_answer(f);
-            break;
-
-        case RF_MSG_SLEEP_REQUEST:
-            rf_sleep_request(f);
             break;
 
         case RF_MSG_DEVICE_CMD_REQUEST: {
@@ -221,16 +174,10 @@ void handle_rf_frame(const rf_frame_t *f) {
                         if (item && cJSON_IsObject(item)) {
                             cJSON *jdev = cJSON_GetObjectItem(item, "deviceId");
                             cJSON *jcmd = cJSON_GetObjectItem(item, "command");
-                            cJSON *jcid = cJSON_GetObjectItem(item, "commandId");
-                            cJSON *jtr = cJSON_GetObjectItem(item, "transport");
-                            cJSON *jplug = cJSON_GetObjectItem(item, "plugin");
                             if (jdev && jcmd && jdev->valuestring && jcmd->valuestring) {
-                                RF_LOG(LOG_LEVEL_DEV, "[*] Direct Screen button dispatch: slot=%d page=%s idx=%d -> dev=%s cmd=%s\n",
+                                printf("[*] Direct Screen button dispatch: slot=%d page=%s idx=%d -> dev=%s cmd=%s\n",
                                        slot, page_key, btn_idx, jdev->valuestring, jcmd->valuestring);
-                                enqueue_remote_device_cmd_ref(jdev->valuestring, jcmd->valuestring,
-                                                              (jcid && cJSON_IsString(jcid)) ? jcid->valuestring : NULL,
-                                                              (jtr && cJSON_IsString(jtr)) ? jtr->valuestring : NULL,
-                                                              (jplug && cJSON_IsString(jplug)) ? jplug->valuestring : NULL);
+                                enqueue_remote_device_cmd(jdev->valuestring, jcmd->valuestring);
                                 handled = true;
                             }
                         }
@@ -240,18 +187,10 @@ void handle_rf_frame(const rf_frame_t *f) {
             } else {
                 char dev_str[64] = {0};
                 char cmd_str[64] = {0};
-                char cmd_id_str[32] = {0};
-                char tr_str[16] = {0};
-                char plug_str[64] = {0};
-                bool is_fav = (f->flags & 0x01) && (f->payload[23] & RF_CMD_FLAG_FAVORITE);
-                if (is_fav ? rf_keymap_favorite_button_action(slot, act_or_dev, btn_idx)
-                           : rf_keymap_screen_button_action(slot, act_or_dev, btn_idx)) {
-                    handled = true;
-                } else if (is_fav ? get_remote_favorite_button_ref(slot, act_or_dev, btn_idx, dev_str, sizeof(dev_str), cmd_str, sizeof(cmd_str), cmd_id_str, sizeof(cmd_id_str), tr_str, sizeof(tr_str), plug_str, sizeof(plug_str))
-                                  : get_remote_screen_button_ref(slot, act_or_dev, btn_idx, dev_str, sizeof(dev_str), cmd_str, sizeof(cmd_str), cmd_id_str, sizeof(cmd_id_str), tr_str, sizeof(tr_str), plug_str, sizeof(plug_str))) {
-                    RF_LOG(LOG_LEVEL_DEV, "[*] %s dispatch: act=%s idx=%d -> dev=%s cmd=%s\n",
-                           is_fav ? "Favorite" : "Screen button", act_or_dev, btn_idx, dev_str, cmd_str);
-                    enqueue_remote_device_cmd_ref(dev_str, cmd_str, cmd_id_str, tr_str, plug_str);
+                if (get_remote_screen_button(slot, act_or_dev, btn_idx, dev_str, sizeof(dev_str), cmd_str, sizeof(cmd_str))) {
+                    printf("[*] Screen button dispatch: act=%s idx=%d -> dev=%s cmd=%s\n",
+                           act_or_dev, btn_idx, dev_str, cmd_str);
+                    enqueue_remote_device_cmd(dev_str, cmd_str);
                     handled = true;
                 }
             }
@@ -269,7 +208,7 @@ void handle_rf_frame(const rf_frame_t *f) {
                 char cmd[22] = {0};
                 memcpy(dev_id, f->payload, 4);
                 memcpy(cmd, &f->payload[4], sizeof(f->payload) - 4);
-                RF_LOG(LOG_LEVEL_DEV, "[*] DEVICE_CMD direct: dev=%s cmd=%s\n", dev_id, cmd);
+                printf("[*] DEVICE_CMD direct: dev=%s cmd=%s\n", dev_id, cmd);
                 enqueue_remote_device_cmd(dev_id, cmd);
             }
             break;
@@ -282,10 +221,9 @@ void handle_rf_frame(const rf_frame_t *f) {
             }
             uint8_t req_type = f->payload[0];
             uint8_t slot = f->dev_slot ? f->dev_slot : (g_remote_slot ? g_remote_slot : 0x01);
-            RF_LOG(LOG_LEVEL_DEBUG, "[*] SYNC_REQUEST: type=%d seq=%d slot=%d\n", req_type, f->seq, slot);
+            printf("[*] SYNC_REQUEST: type=%d seq=%d slot=%d\n", req_type, f->seq, slot);
 
             rf_send_hub_activity_query_reply(f->seq, slot);
-            rf_sleep_remote_heard(slot, 0);
 
             if (req_type == 0x02) {
                 rf_sync_cache_invalidate();
@@ -307,7 +245,7 @@ void handle_rf_frame(const rf_frame_t *f) {
             int idx = slot - 1;
             rf_battery_note_report(slot, f->payload[0], f->payload[1],
                                    (uint16_t)f->payload[2] | ((uint16_t)f->payload[3] << 8));
-            RF_LOG(LOG_LEVEL_INFO, "[*] BATTERY_STATUS: Slot %d: %d%% (chg=%d, %umV)\n",
+            printf("[*] BATTERY_STATUS: Slot %d: %d%% (chg=%d, %umV)\n",
                    slot, g_remote_batteries[idx].percent, g_remote_batteries[idx].charging, g_remote_batteries[idx].voltage_mv);
             /* Kept in memory and in /tmp only (rf_battery_note_report): the remote reports every
              * few minutes; writing it to flash cost hundreds of writes a day. hub_daemon gets it
@@ -340,7 +278,8 @@ void handle_rf_frame(const rf_frame_t *f) {
             uint8_t min = f->payload[1];
             uint8_t pat = f->payload[2];
             uint8_t cfg_ver = f->payload[3];
-            uint16_t caps = (uint16_t)(f->payload[4] | (f->payload[5] << 8)); /* [5]: 0 from older remotes */
+            uint8_t caps = f->payload[4];
+            uint8_t caps2 = f->payload[5] & RF_CAP2_BUTTON_LABELS;
             int idx = slot - 1;
             char new_ver[sizeof(g_remote_versions[idx].sw_version)];
             snprintf(new_ver, sizeof(new_ver), "%u.%u.%u", maj, min, pat);
@@ -348,29 +287,23 @@ void handle_rf_frame(const rf_frame_t *f) {
              * so rewrite it only when something in it changed */
             bool ver_changed = strcmp(g_remote_versions[idx].sw_version, new_ver) != 0 ||
                                g_remote_versions[idx].config_version != cfg_ver ||
-                               g_remote_versions[idx].caps != caps;
+                               g_remote_versions[idx].caps != caps || g_remote_versions[idx].caps2 != caps2;
             /* The push depends on the caps (Warmup steps, Help keys): a remote whose caps changed
                (an update, or init.sh falling back to remote_ui.bak) keeps a list built for the old
                ones. A new config version makes it ask for the push. Not for a remote not heard
                before: its pairing pushes anyway. */
-            bool caps_changed = g_remote_versions[idx].caps != caps &&
+            bool caps_changed = (g_remote_versions[idx].caps != caps || g_remote_versions[idx].caps2 != caps2) &&
                                 strcmp(g_remote_versions[idx].sw_version, "unknown") != 0;
             snprintf(g_remote_versions[idx].sw_version, sizeof(g_remote_versions[idx].sw_version), "%s", new_ver);
-            /* the version the last RF update sent counts while the report matches its first three
-             * fields; another report means the remote was changed (USB): it goes */
-            if (g_remote_versions[idx].ota_sent[0] && strcmp(rf_state_remote_version_full(slot), g_remote_versions[idx].ota_sent) != 0) {
-                g_remote_versions[idx].ota_sent[0] = '\0';
-                ver_changed = true;
-            }
             g_remote_versions[idx].config_version = cfg_ver;
             g_remote_versions[idx].caps = caps;
+            g_remote_versions[idx].caps2 = caps2;
             g_remote_versions[idx].last_report_ms = get_monotonic_ms();
 
             char vpath[64];
             snprintf(vpath, sizeof(vpath), "/data/harmony/remote_slot%d_version.json", slot);
             if (ver_changed || access(vpath, F_OK) != 0) rf_state_save_version_file(slot);
-            printf("[*] VERSION_REPORT: Slot %d -> SW v%s, Config v%d, caps 0x%04X\n", slot, g_remote_versions[idx].sw_version, cfg_ver, caps);
-            if (!is_ota_busy()) rf_sleep_remote_heard(slot, 1);
+            printf("[*] VERSION_REPORT: Slot %d -> SW v%s, Config v%d, caps 0x%02X\n", slot, g_remote_versions[idx].sw_version, cfg_ver, caps);
             if (caps_changed && cfg_ver == g_config_version) {
                 printf("[*] Slot %d capabilities changed: new config version for a push\n", slot);
                 rf_config_version_bump();
@@ -479,7 +412,7 @@ int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IONBF, 0);
     setvbuf(stderr, NULL, _IONBF, 0);
 
-    /* Enforce single instance across the entire OS to protect AR9330 SPI arbiter */
+    /* Enforce single instance across the entire OS to protect AR9344 SPI arbiter */
     int lock_fd = open("/var/run/hub_rf.lock", O_CREAT | O_RDWR, 0644);
     /* close-on-exec: a helper still running after hub_rf died kept the lock, and the next hub_rf
      * refused to start */
@@ -498,19 +431,29 @@ int main(int argc, char **argv) {
     signal(SIGTERM, sig_handler);
     signal(SIGPIPE, SIG_IGN);
 
-    /* Load log level from persistent config */
-    g_log_level = hub_log_read_saved_level();
-    g_debug_logging = (g_log_level >= LOG_LEVEL_DEBUG);
+    /* Load debug logging flag from persistent config */
+    if (access("/data/harmony/debug_logging.conf", F_OK) == 0) {
+        g_debug_logging = 1;
+        g_log_level = LOG_LEVEL_DEBUG;
+    }
 
     printf("[+] Starting Harmony Hub RF Daemon (hub_rf)...\n");
 
     /* Open SPI driver */
     if (rf_spi_open() < 0) {
         int open_err = errno;
-        /* Busy (another process holds it), missing (driver not loaded) or no file can be
-         * opened: exit, the supervisor restarts hub_rf */
-        fprintf(stderr, "[-] Fatal: cannot open %s: %s\n", RFSPI_DEV, strerror(open_err));
-        return 1;
+        if (open_err == EBUSY || open_err == EACCES || open_err == EPERM || open_err == EMFILE || open_err == ENFILE) {
+            /* Another process holds the device, or no file can be opened: writing the radio
+             * firmware would not help, and a second user of the SPI bus hangs the Hub */
+            fprintf(stderr, "[-] Fatal: cannot open %s: %s\n", RFSPI_DEV, strerror(open_err));
+            return 1;
+        }
+        fprintf(stderr, "[-] Warning: cannot open %s (%s), attempting CC2544 flash...\n", RFSPI_DEV, strerror(open_err));
+        if (flash_cc2544() != 0) fprintf(stderr, "[-] CC2544 flash failed: %s\n", strerror(errno));
+        if (rf_spi_open() < 0) {
+            fprintf(stderr, "[-] Fatal: cannot open %s: %s\n", RFSPI_DEV, strerror(errno));
+            return 1;
+        }
     }
     printf("[+] Opened %s (fd=%d)\n", RFSPI_DEV, g_rf_fd);
 
@@ -580,7 +523,8 @@ int main(int argc, char **argv) {
     }
 
     /* Query initial state */
-    rf_query_fw_version();
+    uint8_t pkt_ver[7] = {0x10, 0xFF, 0x81, 0xF1, 0x01, 0x00, 0x00};
+    rf_write_cmd(pkt_ver, sizeof(pkt_ver));
     usleep(50000);
 
     rf_slot_map_load();
@@ -621,14 +565,9 @@ int main(int argc, char **argv) {
      * it into an rf_status event; the link counters and the battery voltage are not changes. */
     char *last_key = NULL;
     int push_failing = 0;
-    int fw_retries = 0;
     bool restarting = false;
     while (g_running) {
         sleep(1);
-        if (g_fw_version == 0 && fw_retries < 5) {
-            rf_query_fw_version();
-            fw_retries++;
-        }
         if (rf_restart_due()) {
             /* the same way out as SIGTERM: /dev/rfspi is closed below, init.sh starts hub_rf again */
             printf("[*] hub_rf restarts to read the restored slot table\n");
@@ -665,7 +604,7 @@ int main(int argc, char **argv) {
 
     /* The process must end now, also when a thread is stuck: the receive thread sits in the
      * CC2544 driver's read(), and exit() runs libc's clean-up, which takes stdio locks a stuck
-     * thread may hold (a lock that is never released blocks it for good). SIGALRM has
+     * thread may hold (a contended lock spins on the Hub, its kernel has no futex). SIGALRM has
      * no handler here (no thread blocks it, uClibc's sleep() and usleep() use nanosleep), so the
      * kernel ends the whole process after 5 s, also when this thread is stuck in rf_spi_close();
      * only a thread asleep uninterruptibly in a driver could delay it. init.sh starts hub_rf

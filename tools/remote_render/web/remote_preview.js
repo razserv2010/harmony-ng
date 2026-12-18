@@ -51,87 +51,54 @@ export function writeRemoteConfig(module, { activities = [], devices = [], remot
     const iconId = stockIconId(module, icon, name);
     return { icon: iconKeyword(module, icon, name, type, stored), ...(iconId ? { icon_id: iconId } : {}) };
   };
-  const pushedDevices = devices.filter((d) => d.id != null && (d.name || d.Name)).slice(0, 32);
+  const pushedDevices = devices.filter((d) => d.id != null && (d.name || d.Name)).slice(0, 16);
   const deviceIds = pushedDevices.map((d) => String(d.id));
-  const mapActs = remoteMap.activities || {};
   const acts = activities.filter((a) => String(a.id) !== '-1' && (a.name || a.Name)).slice(0, 16).map((a) => {
     const name = String(a.name || a.Name);
     const stored = name.slice(0, String(a.id).length <= 2 ? 17 : 12); // short IDs leave 17 characters
     // The devices the activity uses, as indexes into the device list, as the Hub pushes them
-    const devs = (a.deviceIds || []).map((id) => deviceIds.indexOf(String(id))).filter((i) => i >= 0).slice(0, 32);
-    const ma = mapActs[String(a.id)] || {};
-    const uiFlags = (ma.numpadDisabled ? 1 : 0) | (ma.favoritesEnabled ? 2 : 0) | (ma.favoritesIconOnly ? 4 : 0);
-    return {
-      id: remoteActivityId(a.id),
-      name: name.slice(0, 39),
-      ...iconFields(a.icon || a.Icon, name, a.type, stored),
-      ...(devs.length ? { devs } : {}),
-      ...(uiFlags ? { ui_flags: uiFlags } : {}),
-    };
+    const devs = (a.deviceIds || []).map((id) => deviceIds.indexOf(String(id))).filter((i) => i >= 0).slice(0, 16);
+    return { id: remoteActivityId(a.id), name: name.slice(0, 39), ...iconFields(a.icon || a.Icon, name, a.type, stored), ...(devs.length ? { devs } : {}) };
   });
   const devs = pushedDevices.map((d) => {
     const name = String(d.name || d.Name);
     const stored = name.slice(0, 16);
     const type = d.type || d.Type || d.deviceType || d.DeviceTypeDisplayName;
-    const sbtns = remoteMap?.devices?.[String(d.id)]?.screen_buttons;
-    const cmds = Array.isArray(sbtns)
-      ? sbtns.slice(0, 255).map((b) => String(b?.label || b?.command || 'Button').slice(0, 22))
-      : (d.commands || []).slice(0, 255).map((c) => String(typeof c === 'string' ? c : c.name || '').slice(0, 22));
     return {
       id: String(d.id).slice(0, 4),
       name: name.slice(0, 39),
       ...iconFields(d.icon || d.Icon, name, type, stored),
-      commands: cmds,
+      commands: (d.commands || []).slice(0, 255).map((c) => String(typeof c === 'string' ? c : c.name || '').slice(0, 22)),
     };
   });
 
-  const widthCode = (w) => {
-    if (String(w) === '50' || w === 'half' || w === 1) return 1;
-    if (String(w) === '33' || w === 'third' || w === 2) return 2;
-    return 0;
-  };
-  const pushListButtons = (arr, ctx, ctype) => {
-    let i = 0;
-    for (const b of arr) {
-      if (buttons.length >= 255) break;
-      if (!b || typeof b !== 'object') continue;
-      const iconId = b.icon ? stockIconId(module, String(b.icon), '') : 0;
-      const atype = b.action === 'sleep_timer' && b.minutes === undefined ? 5 : 1;
-      const w = ctype === 1 ? widthCode(b.width) : 0;
-      buttons.push({
-        ctx: ctx.slice(0, 9),
-        label: String(b.label || (ctype === 2 ? 'Favorite' : 'Button')).slice(0, 12),
-        ctype,
-        atype,
-        bidx: i++,
-        ...(iconId ? { icon_id: iconId } : {}),
-        ...(w ? { width: w } : {}),
-        ...(b.iconOnly ? { icon_only: 1 } : {}),
-        ...(b.confirm ? { confirm: 1 } : {}),
-      });
-    }
-  };
-
   const buttons = [];
   let hasPowerOff = false;
-  for (const [ctx, entry] of Object.entries(mapActs)) {
+  for (const [ctx, entry] of Object.entries(remoteMap.activities || {})) {
     if (!entry || typeof entry !== 'object') continue;
     const screenButtons = Array.isArray(entry.screen_buttons) ? entry.screen_buttons : [];
-    pushListButtons(screenButtons, ctx, 1);
-    if (entry.favoritesEnabled && Array.isArray(entry.favorites)) {
-      pushListButtons(entry.favorites, ctx, 2);
+    if (screenButtons.length > 0) {
+      let i = 0;
+      for (const b of screenButtons) {
+        if (buttons.length >= 48) break;
+        if (!b || typeof b !== 'object') continue;
+        // the stock icon the Hub sends for an on-screen button (RF_MSG_BUTTON_ICON); a custom one
+        // is not known here (see above), so that button shows its label's fallback
+        const iconId = b.icon ? stockIconId(module, String(b.icon), '') : 0;
+        buttons.push({ ctx: ctx.slice(0, 9), label: String(b.label || 'Button').slice(0, 12), ctype: 1, atype: 1, bidx: i++,
+          ...(iconId ? { icon_id: iconId } : {}) });
+      }
+      continue;
     }
-    if (screenButtons.length > 0) continue;
     let i = 0;
     for (const [name, b] of Object.entries(entry)) {
-      if (buttons.length >= 255) break;
-      if (name === 'screen_buttons' || name === 'favorites' || !b || typeof b !== 'object') continue;
+      if (buttons.length >= 48) break;
+      if (name === 'screen_buttons' || !b || typeof b !== 'object') continue;
       if (/^(pwroff|poweroffactivity)$/i.test(name)) hasPowerOff = true;
       let atype = 1;
       let target = ctx;
       if (b.action === 'activity_start') { atype = 2; target = String(b.activityId || ctx); }
       if (b.action === 'activity_stop') { atype = 3; target = '-1'; }
-      if (b.action === 'sleep_timer' && b.minutes === undefined) atype = 5;
       buttons.push({ ctx: target.slice(0, 9), label: name.slice(0, 12), ctype: 0, atype, bidx: i++ });
     }
   }

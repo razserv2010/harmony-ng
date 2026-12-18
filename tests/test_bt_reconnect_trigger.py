@@ -78,8 +78,7 @@ def main():
     log_path = tempfile.mktemp(prefix="bt_trigger_", suffix=".log")
     try:
         with HubHarness(port=PORT, log_path=log_path,
-                        # the trigger lines are developer-level lines (payload/source/hub_log.h)
-                        extra_config_files={"devices.json": devices_config(), "log_level": "2\n"}) as hub:
+                        extra_config_files={"devices.json": devices_config()}) as hub:
             log = Log(log_path)
             log.new_lines()
 

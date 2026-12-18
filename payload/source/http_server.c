@@ -34,9 +34,6 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 
-/* the credential kept for a WebSocket (http_auth_check_ws_upgrade) is stored whole by ws_server */
-_Static_assert(WS_CRED_MAX >= HTTP_AUTH_CRED_MAX, "WS_CRED_MAX must hold a credential of HTTP_AUTH_CRED_MAX bytes");
-
 #define HTTP_REQ_BUF_SIZE 8192
 #define STATIC_CACHE_MAX_ENTRIES 32
 #define STATIC_CACHE_MAX_SIZE (384 * 1024)
@@ -44,9 +41,7 @@ _Static_assert(WS_CRED_MAX >= HTTP_AUTH_CRED_MAX, "WS_CRED_MAX must hold a crede
 /* Files served from flash, kept in memory. An entry remembers the file it was read from and
  * is dropped when that file changes, so a Web UI deploy is served without a restart: the file
  * is looked at (stat, no data read) at most once every STATIC_CACHE_CHECK_SEC per entry. A
- * changed /index.html drops every entry: a new web UI names new hashed bundles, and the entries
- * of the old ones, never asked for again, would keep their slots and memory until a restart.
- * A request holds an entry while it sends it; a dropped entry is freed by its last user. */
+ * request holds an entry while it sends it; a dropped entry is freed by its last user. */
 #define STATIC_CACHE_CHECK_SEC 2
 struct static_cache_entry {
     char rel_path[128];
@@ -105,13 +100,7 @@ static struct static_cache_entry *static_cache_find(const char *rel_path, int is
         if (now - e->checked >= STATIC_CACHE_CHECK_SEC) {
             struct stat st;
             if (stat(e->src_path, &st) != 0 || st.st_mtime != e->src_mtime || st.st_size != e->src_size) {
-                if (strcmp(rel_path, "/index.html") == 0) {
-                    for (int j = 0; j < g_static_cache_count; j++) {
-                        if (g_static_cache[j].data) static_cache_drop(&g_static_cache[j]);
-                    }
-                } else {
-                    static_cache_drop(e);
-                }
+                static_cache_drop(e);
                 break;
             }
             e->checked = now;
@@ -685,19 +674,7 @@ void http_handle_client(int client_fd) {
                 return;
             }
             char ws_user[MAX_USERNAME_LEN] = {0};
-            char ws_cred[HTTP_AUTH_CRED_MAX] = {0};
-            /* read before the check: a credential that ends during it is checked again */
-            unsigned int auth_gen = http_auth_generation();
-            enum http_role ws_role = http_auth_check_ws_upgrade(init_buf, ws_ip, ws_user, sizeof(ws_user),
-                                                                ws_cred, sizeof(ws_cred));
-#ifdef TEST_HARNESS
-            /* test build: a wait between the check and the registration, so that a test can end
-             * the credential inside it (test_ws_session_end.py) */
-            {
-                const char *d = getenv("HARMONY_TEST_WS_UPGRADE_DELAY_MS");
-                if (d && atoi(d) > 0) usleep((useconds_t)atoi(d) * 1000);
-            }
-#endif
+            enum http_role ws_role = http_auth_check_ws_upgrade(init_buf, ws_ip, ws_user, sizeof(ws_user));
             if (ws_role == ROLE_NONE) {
                 http_auth_send_challenge(client_fd, ws_ip); /* 401, closes the socket */
                 free(init_buf);
@@ -705,16 +682,7 @@ void http_handle_client(int client_fd) {
             }
             /* A failed upgrade (bad request, no free client slot, send error) leaves the socket
              * unregistered: close it here, nobody else will */
-            /* an admin's session or access token while authentication is on: the connection may
-             * be the Home Assistant bridge and send frames of up to 65535 bytes (API.md 12.1).
-             * Not a loopback caller ("L"), not one opened while authentication is off ("A", or a
-             * token kept while off), not a Basic password ("B"). */
-            int ws_flags = 0;
-            if (ws_role == ROLE_ADMIN && (ws_cred[0] == 'S' || ws_cred[0] == 'P') && http_auth_is_enabled())
-                ws_flags |= WS_FLAG_ADMIN_TOKEN;
-            int up = ws_handle_upgrade_cred_flags(client_fd, init_buf, (int)ws_role, ws_cred, auth_gen, ws_flags);
-            http_auth_wipe(ws_cred, sizeof(ws_cred)); /* a plain memset here is a dead store */
-            if (up != 0) {
+            if (ws_handle_upgrade(client_fd, init_buf, (int)ws_role, 0) != 0) {
                 close(client_fd);
             }
             /* registered with its role: the main loop owns the socket now, do not touch it */

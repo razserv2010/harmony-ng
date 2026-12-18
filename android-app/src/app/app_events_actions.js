@@ -1,7 +1,6 @@
 import { HarmonyClient } from '../api.js';
 import { getSavedHubs, saveHub, deleteHub, getActiveHub, setActiveHubId } from '../storage.js';
 import { RemoteEngine } from '../remote-engine.js';
-import { bindBtPagesToProfile } from './bt_pages_ui.js';
 import {
   getHarmonyManufacturers,
   searchHarmonyManufacturers,
@@ -63,9 +62,7 @@ export class HarmonyAppEventsActions extends HarmonyAppEventsNav {
       const stat = document.getElementById('pasteStatus');
       if (stat) stat.textContent = t('blasting_pronto_code');
       try {
-        /* as a tap of a saved command of that device: its pressMinRepeats (none: 3) and its IR port (none: all) */
-        const dev = (this.inventory?.devices || []).find(d => String(d.id) === String(devId));
-        await this.client.blastPronto(hex, devId, dev?.controlPort || 7, dev?.pressMinRepeats);
+        await this.client.blastPronto(hex, devId);
         if (stat) stat.innerHTML = `<span style="color:var(--success)">✓ ${t('blasted_successfully')}</span>`;
       } catch (err) {
         if (stat) stat.innerHTML = `<span style="color:var(--danger)">${tfHtml('error_msg', { error: err.message })}</span>`;
@@ -199,8 +196,6 @@ export class HarmonyAppEventsActions extends HarmonyAppEventsNav {
     // IR Wizard Actions
     document.getElementById('irdbSource')?.addEventListener('change', (e) => {
       const src = e.target.value;
-      const pathInp = document.getElementById('irdbPath');
-      if (pathInp) pathInp.dataset.source = src;
       const harmonyPanel = document.getElementById('harmonySearchPanel');
       const legacyPanel = document.getElementById('legacyDbSearchPanel');
       if (harmonyPanel && legacyPanel) {
@@ -240,7 +235,6 @@ export class HarmonyAppEventsActions extends HarmonyAppEventsNav {
 
     // Bluetooth View Actions
     document.getElementById('btPairToggleBtn')?.addEventListener('click', () => this.toggleBtPairing());
-    bindBtPagesToProfile(document.getElementById('btPairProfile'), document.getElementById('btPairPages'));
     document.getElementById('btPinSendBtn')?.addEventListener('click', () => this.sendBtPairingPin(false));
     document.getElementById('btPinCancelBtn')?.addEventListener('click', () => this.sendBtPairingPin(true));
     document.getElementById('btPinInput')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') this.sendBtPairingPin(false); });
@@ -318,7 +312,6 @@ export class HarmonyAppEventsActions extends HarmonyAppEventsNav {
     document.getElementById('b25ActionType')?.addEventListener('change', () => this.toggleB25ActionFields());
     document.getElementById('b25ApplyBtn')?.addEventListener('click', () => this.applyB25Mapping());
     document.getElementById('b25ClearBtn')?.addEventListener('click', () => this.clearB25Mapping());
-    document.getElementById('b25ClearMapBtn')?.addEventListener('click', () => this.clearAllB25Mappings());
     document.getElementById('b25SaveAllBtn')?.addEventListener('click', () => this.saveAllB25Mappings());
     document.getElementById('b25RunPresetBtn')?.addEventListener('click', () => this.autoMapB25Preset());
     document.getElementById('b25ScanBtn')?.addEventListener('click', () => this.scanB25Remote());
@@ -360,11 +353,9 @@ export class HarmonyAppEventsActions extends HarmonyAppEventsNav {
     document.getElementById('remoteTargetDevice')?.addEventListener('change', () => this.updateRemoteCommandDropdown());
     document.getElementById('remoteApplyBtn')?.addEventListener('click', () => this.applyRemoteMapping());
     document.getElementById('remoteClearBtn')?.addEventListener('click', () => this.clearRemoteMapping());
-    document.getElementById('remoteClearMapBtn')?.addEventListener('click', () => this.clearAllRemoteMappings());
     document.getElementById('remoteSaveAllBtn')?.addEventListener('click', () => this.saveAllRemoteMappings());
     document.getElementById('remotePushRemoteBtn')?.addEventListener('click', () => this.pushRemoteConfiguration());
     document.getElementById('remoteRunPresetBtn')?.addEventListener('click', () => this.autoMapRemotePreset());
-    document.getElementById('remoteRunNumpadPresetBtn')?.addEventListener('click', () => this.autoMapRemoteNumbers());
     document.getElementById('rfPairBtn')?.addEventListener('click', () => this.pairRfRemote(0));
     document.getElementById('rfStopPairBtn')?.addEventListener('click', () => this.stopPairRfRemote());
     document.getElementById('rfUnpairBtn')?.addEventListener('click', () => this.unpairRfRemote());
@@ -387,40 +378,6 @@ export class HarmonyAppEventsActions extends HarmonyAppEventsNav {
     });
     document.getElementById('btnPushConfigToRemote')?.addEventListener('click', () => this.pushConfigToRemote());
     document.getElementById('rfCopySlotMappingBtn')?.addEventListener('click', () => this.copySlotMappings());
-    document.getElementById('rfCopySlotCloseBtn')?.addEventListener('click', () => this.closeCopySlotModal());
-    document.getElementById('rfCopySlotCancelBtn')?.addEventListener('click', () => this.closeCopySlotModal());
-    document.getElementById('rfCopySlotConfirmBtn')?.addEventListener('click', () => this.confirmCopySlotModal());
-    document.getElementById('rfCopySourceSelect')?.addEventListener('change', () => this.updateCopySlotNote());
-    document.getElementById('remoteActNumpadEnabled')?.addEventListener('change', (e) => {
-      const actId = this.remoteSelectedActivityId || '-1';
-      if (!this.remoteMapData.activities) this.remoteMapData.activities = {};
-      if (!this.remoteMapData.activities[actId]) this.remoteMapData.activities[actId] = {};
-      if (e.target.checked) delete this.remoteMapData.activities[actId].numpadDisabled;
-      else this.remoteMapData.activities[actId].numpadDisabled = true;
-      this.updateRemoteButtonStates();
-    });
-    document.getElementById('remoteActNumpadDevice')?.addEventListener('change', (e) => {
-      const actId = this.remoteSelectedActivityId || '-1';
-      if (!this.remoteMapData.activities) this.remoteMapData.activities = {};
-      if (!this.remoteMapData.activities[actId]) this.remoteMapData.activities[actId] = {};
-      if (e.target.value) this.remoteMapData.activities[actId].numpadDevice = e.target.value;
-      else delete this.remoteMapData.activities[actId].numpadDevice;
-    });
-    document.getElementById('remoteFavEnabledChk')?.addEventListener('change', (e) => {
-      const actId = this.remoteSelectedActivityId || '-1';
-      if (!this.remoteMapData.activities) this.remoteMapData.activities = {};
-      if (!this.remoteMapData.activities[actId]) this.remoteMapData.activities[actId] = {};
-      this.remoteMapData.activities[actId].favoritesEnabled = Boolean(e.target.checked);
-      this.renderRemoteFavorites();
-    });
-    document.getElementById('remoteFavIconOnlyChk')?.addEventListener('change', (e) => {
-      const actId = this.remoteSelectedActivityId || '-1';
-      if (!this.remoteMapData.activities) this.remoteMapData.activities = {};
-      if (!this.remoteMapData.activities[actId]) this.remoteMapData.activities[actId] = {};
-      this.remoteMapData.activities[actId].favoritesIconOnly = Boolean(e.target.checked);
-      this.renderRemoteFavorites();
-    });
-    document.getElementById('btnRemoteAddFavorite')?.addEventListener('click', () => this.addRemoteFavorite());
 
     // MQTT Actions
     document.getElementById('mqttSaveBtn')?.addEventListener('click', () => this.saveMqttSettings());
@@ -576,8 +533,6 @@ export class HarmonyAppEventsActions extends HarmonyAppEventsNav {
     document.getElementById('updateCheck')?.addEventListener('click', () => this.checkSoftwareUpdate());
     document.getElementById('updateInstall')?.addEventListener('click', () => this.installSoftwareUpdate());
     document.getElementById('updateChannel')?.addEventListener('change', (e) => this.changeUpdateChannel(e.target));
-    document.getElementById('updateDevChoose')?.addEventListener('click', () => this.chooseDevBuild());
-    document.getElementById('updateDevRefresh')?.addEventListener('click', () => this.loadDevBuilds());
     document.getElementById('updateRefresh')?.addEventListener('click', () => this.showSoftwareVersions());
     if (this.isNative) {
       document.getElementById('btnSyncIconsHub')?.addEventListener('click', () => this.syncIconPack('hub'));
@@ -586,6 +541,7 @@ export class HarmonyAppEventsActions extends HarmonyAppEventsNav {
     }
     document.getElementById('btnRediscover')?.addEventListener('click', () => this.rediscoverMqtt());
     document.getElementById('btnRebootHub')?.addEventListener('click', () => this.rebootHub());
+    document.getElementById('btnCleanStockResources')?.addEventListener('click', () => this.cleanStockResources());
     this.setupFactoryResetModal();
     this.initAuthUI();
     document.getElementById('btnToggleRfSvc')?.addEventListener('click', () => this.toggleRfService());
@@ -731,25 +687,27 @@ export class HarmonyAppEventsActions extends HarmonyAppEventsNav {
       }
     };
 
-    const renderCanvasAtSize = (canvas, img, sz, invert) => {
-      canvas.width = sz;
-      canvas.height = sz;
-      const ctx = canvas.getContext('2d');
-      ctx.clearRect(0, 0, sz, sz);
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
+    const redrawCustomCanvas = () => {
+      const canvas = document.getElementById('customIconCanvas');
+      const invertCheck = document.getElementById('customIconInvertCheck');
+      const previewSz = document.getElementById('customIconPreviewSize');
+      if (!canvas || !rawIconImage) return;
 
-      const nw = img.naturalWidth || img.width || sz;
-      const nh = img.naturalHeight || img.height || sz;
-      const scale = Math.min(sz / nw, sz / nh);
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, 40, 40);
+
+      const nw = rawIconImage.naturalWidth || rawIconImage.width || 40;
+      const nh = rawIconImage.naturalHeight || rawIconImage.height || 40;
+      const scale = Math.min(40 / nw, 40 / nh);
       const w = Math.max(1, Math.round(nw * scale));
       const h = Math.max(1, Math.round(nh * scale));
-      const x = Math.round((sz - w) / 2);
-      const y = Math.round((sz - h) / 2);
-      ctx.drawImage(img, x, y, w, h);
+      const x = Math.round((40 - w) / 2);
+      const y = Math.round((40 - h) / 2);
 
-      if (invert) {
-        const imgData = ctx.getImageData(0, 0, sz, sz);
+      ctx.drawImage(rawIconImage, x, y, w, h);
+
+      if (invertCheck && invertCheck.checked) {
+        const imgData = ctx.getImageData(0, 0, 40, 40);
         const d = imgData.data;
         for (let i = 0; i < d.length; i += 4) {
           if (d[i + 3] > 15) {
@@ -763,27 +721,9 @@ export class HarmonyAppEventsActions extends HarmonyAppEventsNav {
 
       const dataUrl = canvas.toDataURL('image/png');
       const approxBytes = Math.round((dataUrl.length * 3) / 4);
-      return { w, h, approxBytes };
-    };
-
-    const redrawCustomCanvas = () => {
-      const canvas = document.getElementById('customIconCanvas');
-      const invertCheck = document.getElementById('customIconInvertCheck');
-      const previewSz = document.getElementById('customIconPreviewSize');
-      if (!canvas || !rawIconImage) return;
-
-      const invert = Boolean(invertCheck && invertCheck.checked);
-      let res = renderCanvasAtSize(canvas, rawIconImage, 64, invert);
-      if (res.approxBytes > 12288) {
-        res = renderCanvasAtSize(canvas, rawIconImage, 48, invert);
-      }
-      if (res.approxBytes > 14336) {
-        res = renderCanvasAtSize(canvas, rawIconImage, 40, invert);
-      }
-
       if (previewSz) {
-        const mode = invert ? t('icon_mode_white_silhouette') : t('icon_mode_original_colors');
-        previewSz.textContent = tf('icon_preview_size', { width: res.w, height: res.h, bytes: res.approxBytes, mode: mode });
+        const mode = invertCheck && invertCheck.checked ? t('icon_mode_white_silhouette') : t('icon_mode_original_colors');
+        previewSz.textContent = tf('icon_preview_size', { width: w, height: h, bytes: approxBytes, mode: mode });
       }
     };
 
@@ -795,11 +735,22 @@ export class HarmonyAppEventsActions extends HarmonyAppEventsNav {
       const invertCheck = document.getElementById('customIconInvertCheck');
       const nameInput = document.getElementById('customIconNameInput');
       if (!canvas) return;
-      renderCanvasAtSize(canvas, img, 64, false);
+      canvas.width = 40;
+      canvas.height = 40;
       const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, 40, 40);
+
+      const nw = img.naturalWidth || img.width || 40;
+      const nh = img.naturalHeight || img.height || 40;
+      const scale = Math.min(40 / nw, 40 / nh);
+      const w = Math.max(1, Math.round(nw * scale));
+      const h = Math.max(1, Math.round(nh * scale));
+      const x = Math.round((40 - w) / 2);
+      const y = Math.round((40 - h) / 2);
+      ctx.drawImage(img, x, y, w, h);
 
       // Auto-detect if image is dark monochrome silhouette
-      const isDarkSil = analyzeIsDarkSilhouette(ctx, 64, 64);
+      const isDarkSil = analyzeIsDarkSilhouette(ctx, 40, 40);
       if (invertCheck) {
         invertCheck.checked = isDarkSil;
       }

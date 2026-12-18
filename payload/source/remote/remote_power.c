@@ -86,16 +86,9 @@ bool is_remote_docked(void) {
             g_battery_info.charging);
 }
 
-/* Pickup wake stays on with the remote on a PC's USB port (it is used there); on the cradle or a
- * wall charger (USB charge port) the remote is put down, so the accelerometer does not wake it */
-bool remote_gyro_wake_allowed(void) {
-    const char *ps = g_battery_info.powersource;
-    return strcmp(ps, "cradle") != 0 && strcmp(ps, "wall_adapter") != 0 && strcmp(ps, "usb_charge") != 0;
-}
-
 bool remote_on_external_power(void) {
     char psrc[16] = {0};
-    FILE *fp = fopen("/sys/bus/i2c/devices/1-0048/tps6507x-juniper/powersource", "r");
+    FILE *fp = fopen("/sys/devices/platform/i2c_davinci.1/i2c-1/1-0048/tps6507x-juniper/powersource", "r");
     if (!fp) return false; /* unknown: restart in place, which works on any power source */
     if (fscanf(fp, "%15s", psrc) != 1) psrc[0] = '\0';
     fclose(fp);
@@ -218,7 +211,7 @@ void fb_set_blank(bool blank) {
 }
 
 bool is_usb_hardware_connected(void) {
-    FILE *fp = fopen("/sys/bus/i2c/devices/1-0048/tps6507x-juniper/powersource", "r");
+    FILE *fp = fopen("/sys/devices/platform/i2c_davinci.1/i2c-1/1-0048/tps6507x-juniper/powersource", "r");
     if (fp) {
         char psrc[16] = {0};
         if (fscanf(fp, "%15s", psrc) == 1) {
@@ -262,7 +255,7 @@ static void read_remote_battery_locked(void) {
     /* The PMIC's battery voltage in volts ("4.188"): one Li-ion cell, as the stock remote reads
      * it (juniper/init.lua: default "3.80", low battery below 3.55 V). It used to be multiplied
      * by 2000, which reported twice the cell voltage (8376 mV for 4.188 V). */
-    FILE *fv = fopen("/sys/bus/i2c/devices/1-0048/tps6507x-juniper/vbat", "r");
+    FILE *fv = fopen("/sys/devices/platform/i2c_davinci.1/i2c-1/1-0048/tps6507x-juniper/vbat", "r");
     float v = 0.0f;
     uint16_t raw_mv = g_battery_info.voltage_mv;
     if (fv) {
@@ -274,7 +267,7 @@ static void read_remote_battery_locked(void) {
     }
 
     int is_charging = 0;
-    FILE *fc = fopen("/sys/bus/i2c/devices/1-0048/tps6507x-juniper/charger", "r");
+    FILE *fc = fopen("/sys/devices/platform/i2c_davinci.1/i2c-1/1-0048/tps6507x-juniper/charger", "r");
     int chg = 0;
     if (fc) {
         if (fscanf(fc, "%d", &chg) == 1) {
@@ -283,7 +276,7 @@ static void read_remote_battery_locked(void) {
         fclose(fc);
     }
 
-    FILE *fp = fopen("/sys/bus/i2c/devices/1-0048/tps6507x-juniper/powersource", "r");
+    FILE *fp = fopen("/sys/devices/platform/i2c_davinci.1/i2c-1/1-0048/tps6507x-juniper/powersource", "r");
     char psrc[16] = {0};
     if (fp) {
         if (fscanf(fp, "%15s", psrc) == 1) {
@@ -354,9 +347,7 @@ void start_usbeth_and_dropbear(void) {
     system("chmod -x /usr/bin/usbhid 2>/dev/null; killall -9 usbhid 2>/dev/null; "
            "if [ ! -d /sys/class/net/usb0 ]; then /usr/bin/usbeth start 2>/dev/null & fi; "
            "if ! pidof dropbear >/dev/null 2>&1 && ! pidof dropbearmulti >/dev/null 2>&1; then "
-           /* the Linux 6.18 root file system (it has /etc/usb_gadget.sh) ships its own dropbear */
-           "if [ -x /etc/usb_gadget.sh ]; then /usr/sbin/dropbear -R -p 22 2>/dev/null & else "
-           "/data/dropbear -R -p 0.0.0.0:22 2>/dev/null || /data/dropbear -R -B 2>/dev/null || true & fi; fi");
+           "/data/dropbear -R -p 0.0.0.0:22 2>/dev/null || /data/dropbear -R -B 2>/dev/null || true & fi");
     log_power_debug("[+] USB Ethernet and Dropbear started.\n");
 }
 
@@ -372,7 +363,7 @@ bool remote_deep_standby_due(uint64_t standby_s) {
  * remote that sleeps stops its pairing requests, and wakes into a locked switch overlay */
 bool remote_suspend_blocked(void) {
     return g_pairing_state == 1 || g_is_switching_activity || g_is_syncing_config || g_is_ota_updating ||
-           remote_key_held() || gestures_key_held();
+           remote_key_held();
 }
 
 bool remote_should_suspend(uint64_t standby_s, uint64_t now_ms) {
@@ -462,10 +453,10 @@ void enter_kernel_suspend(void) {
     if (fev) {
         if (fscanf(fev, "%31s", wev) == 1) {
             log_power_debug("[*] Kernel resume wakeup_event: %s\n", wev);
-            if (strcmp(wev, "alarm") != 0) {
+            if (remote_resume_lights_screen(wev)) {
                 g_wake_requested = 1;
             } else {
-                /* the hourly alarm: stay up to link and report the battery, then suspend again */
+                /* Alarm or a dark key wake: allow RF to reconnect and input to drain before sleeping. */
                 g_suspend_hold_until_ms = get_monotonic_ms() + REMOTE_ALARM_WAKE_HOLD_MS;
             }
         }
@@ -499,18 +490,18 @@ void remote_power_resumed(uint64_t suspended_ms) {
 
 void trigger_manual_suspend_to_ram(void) {
     if (remote_suspend_blocked()) {
-        show_notice("Busy: suspend after the transfer", 2500);
+        show_notice(tr_he("Busy: suspend after the transfer"), 2500);
         render_screen();
         return;
     }
     read_remote_battery();
     if (strcmp(g_battery_info.powersource, "usb") == 0) {
-        show_notice("Unplug USB first!", 2500);
+        show_notice(tr_he("Unplug USB first!"), 2500);
         render_screen();
         return;
     }
     printf("[*] Manual Suspend to RAM initiated from Settings\n");
-    show_notice("Suspending system...", 1200);
+    show_notice(tr_he("Suspending system..."), 1200);
     render_screen();
     usleep(400000);
     fb_set_blank(true);
@@ -575,7 +566,7 @@ void *power_manager(void *arg) {
             flightlog_mark("HEARTBEAT");
         }
         /* Check power source switch (battery <-> usb <-> cradle) */
-        FILE *fpsrc = fopen("/sys/bus/i2c/devices/1-0048/tps6507x-juniper/powersource", "r");
+        FILE *fpsrc = fopen("/sys/devices/platform/i2c_davinci.1/i2c-1/1-0048/tps6507x-juniper/powersource", "r");
         if (fpsrc) {
             char psrc[16] = {0};
             if (fscanf(fpsrc, "%15s", psrc) == 1) {
@@ -686,6 +677,31 @@ void reset_idle_timer(void) {
  * take far longer than the key, and all of it used to run before the key was sent.
  * remote_key_wake_radio() is the part the key needs: the idle timer and the radio. The caller
  * then handles the key and calls remote_key_wake_screen(). */
+/* Run before routing a physical key. Defer display wake until the queued key
+ * events have drained, so sending the command never waits for LCD unblanking. */
+bool remote_key_prepare_input(int code, int value, bool wake_pending) {
+    if (!g_screen_on && !remote_key_lights_screen(code)) {
+        if (value == 1) remote_key_wake_radio();
+        else g_last_activity_time = time(NULL);
+        return wake_pending;
+    }
+    if (!g_screen_on && (value == 1 || wake_pending)) {
+        if (!wake_pending) remote_key_wake_radio();
+        return true;
+    }
+    reset_idle_timer();
+    return wake_pending;
+}
+
+bool remote_key_lights_screen(int code) {
+    return g_key_screen_wake || code == 102 || code == 364;
+}
+
+bool remote_resume_lights_screen(const char *reason) {
+    if (strcmp(reason, "alarm") == 0) return false;
+    return g_key_screen_wake || strcmp(reason, "key") != 0;
+}
+
 void remote_key_wake_radio(void) {
     g_last_activity_time = time(NULL);
     /* The screen still counts as off while the key is handled: the power thread must not start a

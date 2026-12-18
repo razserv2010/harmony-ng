@@ -9,7 +9,6 @@
  * 4. Verifies manifest verification edge cases (missing, corrupt, HTML, version mismatch,
  *    SHA-256 mismatch, valid).
  * 5. Verifies pre-staged builds purge stale manifest and skip manifest check.
- * 6. Verifies the 2-hour purge also removes the image's channel record.
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -18,7 +17,6 @@
 #include <unistd.h>
 #include <assert.h>
 #include <pthread.h>
-#include <sys/time.h>
 
 #include "rf_state.h"
 #include "rf_proto.h"
@@ -118,13 +116,13 @@ int main(void) {
     CHECK(access("/data/harmony/remote_ui.ota.gz", F_OK) != 0, "legacy remote_ui.ota.gz purged from /data/harmony");
     CHECK(access("/cache/remote_ui.ota.gz", F_OK) != 0, "legacy remote_ui.ota.gz purged from /cache");
 
-    /* 2. Set up paired remote in slot 1 with software version 4.0.0 */
+    /* 2. Set up paired remote in slot 1 with software version 2.0.0 */
     g_paired_remotes[0].active = true;
     g_paired_remotes[0].model = REMOTE_MODEL_JUNIPER;
-    strncpy(g_remote_versions[0].sw_version, "4.0.0", sizeof(g_remote_versions[0].sw_version)); /* 2.4.0 or newer: older remotes are refused (USB once) */
+    strncpy(g_remote_versions[0].sw_version, "2.0.0", sizeof(g_remote_versions[0].sw_version));
 
-    /* Write remote_ui.version with 4.1.0 */
-    write_file("/data/harmony/remote_ui.version", "4.1.0\n");
+    /* Write remote_ui.version with 2.1.0 */
+    write_file("/data/harmony/remote_ui.version", "2.1.0\n");
 
     /* Verify rf_check_update_flags advertises flag 0x02 even without flash .ota.gz */
     uint8_t flags = rf_check_update_flags(1);
@@ -153,7 +151,7 @@ int main(void) {
     CHECK(strstr(err_buf, "missing or invalid") != NULL, "error message indicates missing or invalid manifest");
 
     /* Case 4B: Truncated / invalid JSON */
-    write_signed_manifest( "{\"version\": \"4.1.0\", \"files\": ");
+    write_signed_manifest( "{\"version\": \"2.1.0\", \"files\": ");
     m_res = rf_ota_verify_manifest(test_digest, err_buf, sizeof(err_buf));
     CHECK(!m_res, "rf_ota_verify_manifest fails on truncated JSON");
     CHECK(access("/tmp/remote_manifest.json", F_OK) != 0, "truncated manifest unlinked");
@@ -169,10 +167,10 @@ int main(void) {
     m_res = rf_ota_verify_manifest(test_digest, err_buf, sizeof(err_buf));
     CHECK(!m_res, "rf_ota_verify_manifest fails when version/files missing");
 
-    /* Case 4E: Version mismatch against Hub (manifest 4.5.0 vs Hub 4.1.0) */
+    /* Case 4E: Version mismatch against Hub (manifest 2.5.0 vs Hub 2.1.0) */
     char bad_ver_json[512];
     snprintf(bad_ver_json, sizeof(bad_ver_json),
-             "{\"version\":\"4.5.0\",\"files\":{\"bin/arm/remote_ui.ota.gz\":{\"sha256\":\"%s\"}}}",
+             "{\"version\":\"2.5.0\",\"files\":{\"bin/arm/remote_ui.ota.gz\":{\"sha256\":\"%s\"}}}",
              test_sha_hex);
     write_signed_manifest( bad_ver_json);
     m_res = rf_ota_verify_manifest(test_digest, err_buf, sizeof(err_buf));
@@ -180,14 +178,14 @@ int main(void) {
     CHECK(strstr(err_buf, "version mismatch") != NULL, "error message indicates version mismatch");
 
     /* Case 4F: File entry without sha256 */
-    write_signed_manifest( "{\"version\":\"4.1.0\",\"files\":{\"bin/arm/remote_ui.ota.gz\":{}}}");
+    write_signed_manifest( "{\"version\":\"2.1.0\",\"files\":{\"bin/arm/remote_ui.ota.gz\":{}}}");
     m_res = rf_ota_verify_manifest(test_digest, err_buf, sizeof(err_buf));
     CHECK(!m_res, "rf_ota_verify_manifest fails when sha256 missing in file entry");
 
     /* Case 4G: SHA-256 mismatch */
     char bad_sha_json[512];
     snprintf(bad_sha_json, sizeof(bad_sha_json),
-             "{\"version\":\"4.1.0\",\"files\":{\"bin/arm/remote_ui.ota.gz\":{\"sha256\":\"%s\"}}}",
+             "{\"version\":\"2.1.0\",\"files\":{\"bin/arm/remote_ui.ota.gz\":{\"sha256\":\"%s\"}}}",
              "0000000000000000000000000000000000000000000000000000000000000000");
     write_signed_manifest( bad_sha_json);
     m_res = rf_ota_verify_manifest(test_digest, err_buf, sizeof(err_buf));
@@ -198,7 +196,7 @@ int main(void) {
     {
         char good_unsigned[256];
         snprintf(good_unsigned, sizeof(good_unsigned),
-                 "{\"version\":\"4.1.0\",\"files\":{\"bin/arm/remote_ui.ota.gz\":{\"sha256\":\"%s\"}}}", test_sha_hex);
+                 "{\"version\":\"2.1.0\",\"files\":{\"bin/arm/remote_ui.ota.gz\":{\"sha256\":\"%s\"}}}", test_sha_hex);
         write_file("/tmp/remote_manifest.json", good_unsigned);
         unlink("/tmp/remote_manifest.json.sig");
         m_res = rf_ota_verify_manifest(test_digest, err_buf, sizeof(err_buf));
@@ -220,7 +218,7 @@ int main(void) {
     /* Case 4H: Valid manifest with matching version and matching SHA-256 */
     char good_json[512];
     snprintf(good_json, sizeof(good_json),
-             "{\"version\":\"4.1.0\",\"files\":{\"bin/arm/remote_ui.ota.gz\":{\"sha256\":\"%s\"}}}",
+             "{\"version\":\"2.1.0\",\"files\":{\"bin/arm/remote_ui.ota.gz\":{\"sha256\":\"%s\"}}}",
              test_sha_hex);
     write_signed_manifest( good_json);
     m_res = rf_ota_verify_manifest(test_digest, err_buf, sizeof(err_buf));
@@ -243,7 +241,7 @@ int main(void) {
 
     /* Case 5B: Image in /tmp + manifest with SHA mismatch */
     write_signed_manifest(
-               "{\"version\":\"4.1.0\",\"files\":{\"bin/arm/remote_ui.ota.gz\":{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}}");
+               "{\"version\":\"2.1.0\",\"files\":{\"bin/arm/remote_ui.ota.gz\":{\"sha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}}");
     FILE *f_shamismatch = fopen("/tmp/remote_ui.ota.gz", "wb");
     assert(f_shamismatch != NULL);
     fwrite(dummy_mismatch, 1, sizeof(dummy_mismatch), f_shamismatch);
@@ -273,24 +271,7 @@ int main(void) {
     rf_ota_sender_worker((void *)(uintptr_t)1);
     CHECK(access("/tmp/remote_ui.ota.gz", F_OK) == 0, "/tmp/remote_ui.ota.gz retained on low battery rejection");
 
-    /* 7. An image older than 2 hours is purged together with its channel record */
-    write_file("/tmp/remote_ui.ota.gz", "stale image");
-    write_file(RF_OTA_IMAGE_RECORD, "stale record");
-    {
-        struct timeval old_tv[2];
-        gettimeofday(&old_tv[0], NULL);
-        old_tv[0].tv_sec -= 3 * 3600;
-        old_tv[1] = old_tv[0];
-        utimes("/tmp/remote_ui.ota.gz", old_tv);
-    }
-    s_mock_ack_res = 0;
-    g_ack_status = 0;
-    rf_ota_sender_worker((void *)(uintptr_t)1);
-    CHECK(access("/tmp/remote_ui.ota.gz", F_OK) != 0, "image older than 2 hours purged");
-    CHECK(access(RF_OTA_IMAGE_RECORD, F_OK) != 0, "its channel record purged with it");
-
-    /* 8. Clean up */
-    unlink(RF_OTA_IMAGE_RECORD);
+    /* 7. Clean up */
     unlink("/tmp/remote_ui.ota.gz");
     unlink("/tmp/remote_manifest.json");
     unlink("/data/harmony/remote_ui.version");

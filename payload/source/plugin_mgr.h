@@ -105,13 +105,9 @@ int plugin_mgr_remove_repository(const char *url);
    force_reload) */
 cJSON *plugin_mgr_get_marketplace_catalog(int force_reload);
 
-/* 0 when this Harmony-NG meets the entry's "min_harmony_version" (manifest or marketplace entry;
+/* 0 when this HarmonyNG meets the entry's "min_harmony_version" (manifest or marketplace entry;
  * none set: 0), else -1 with the reason in err_msg */
 int plugin_mgr_version_ok(const cJSON *entry, char *err_msg, size_t err_msg_sz);
-
-/* 0 when the entry's "platform" (manifest, marketplace entry or release block; none: "v4") is this
- * Hub's or "any", else -1 with the reason in err_msg */
-int plugin_mgr_platform_ok(const cJSON *entry, char *err_msg, size_t err_msg_sz);
 
 #ifdef __cplusplus
 }

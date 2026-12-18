@@ -11,8 +11,6 @@ and promotes a pre-release's staging to the stable channel with the signed manif
 
 from __future__ import annotations
 
-import contextlib
-import io
 import json
 import os
 import pathlib
@@ -20,7 +18,6 @@ import re
 import subprocess
 import sys
 import tarfile
-import unittest.mock
 import tempfile
 import unittest
 
@@ -29,9 +26,7 @@ SCRIPT = REPO_DIR / "payload" / "scripts" / "update.sh"
 sys.path.insert(0, str(REPO_DIR / "scripts"))
 import publish_ota  # noqa: E402
 
-# the Linux 6.18 (v4) tree: the stable branch is ota4 (the v3 releases stay on ota)
-STABLE = "https://raw.githubusercontent.com/iranl/harmony-ng/ota4"
-V3_STABLE = "https://raw.githubusercontent.com/iranl/harmony-ng/ota"
+STABLE = "https://raw.githubusercontent.com/iranl/harmony-ng/ota"
 BETA = "https://raw.githubusercontent.com/iranl/harmony-ng/ota-beta"
 
 
@@ -72,10 +67,9 @@ class UpdateCheck(unittest.TestCase):
         r = self.root
         text = SCRIPT.read_text()
         head = text[text.index('OTA_STABLE="'):text.index("TIMESTAMP=")]
-        names = ("get_local_version", "is_version_newer", "version_fields", "offer_rule", "source_version",
-                 "pick_official_branch", "do_check")
+        names = ("get_local_version", "is_version_newer", "source_version", "pick_official_branch", "do_check")
         if real_fetch:
-            names = ("fetch_usable", "download_retry") + names
+            names = ("download_retry",) + names
         funcs = "".join(function_text(text, n) for n in names)
         body = re.sub(r"(?<![\w/.-])/data/", lambda m: f"{r}{m.group(0)}", head + funcs)
         if real_fetch:
@@ -192,8 +186,6 @@ pick_official_branch
         st = self.check(repo_arg=STABLE + "/bin/mips/")
         self.assertEqual(st["remote_version"], "3.6.0")
         self.assertEqual(st["channel"], "beta")
-        # a source kept from v3 (ota) means ota4, and on the beta channel ota-beta
-        self.assertEqual(self.check(repo_arg=V3_STABLE)["remote_version"], "3.6.0")
 
     def test_release_notice_of_another_version_or_url_is_ignored(self):
         self.publish(STABLE, "3.5.0", installable=False, notice_version="9.9.9")
@@ -304,44 +296,6 @@ pick_official_branch
 
 
 class PublishOta(unittest.TestCase):
-    def test_package_carries_the_platform_mark(self):
-        """hub_ota.tar.gz has scripts/platform, the manifest's platform: every update.sh installs
-        scripts/ into /data/harmony, so the one of 4.0.0 beta-2 and older replaces a mark a Hub kept from v4-time64"""
-        # the build's own platform (build_platform(): build/output/platform), both values
-        for pf in ("v4", "v4-time64"):
-            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()), \
-                 unittest.mock.patch.object(publish_ota, "build_platform", return_value=pf):
-                out = pathlib.Path(tmp)
-                publish_ota.package_ota(out, "4.0.1")
-                with tarfile.open(out / "hub_ota.tar.gz") as tar:
-                    mark = tar.extractfile("scripts/platform").read().decode()
-                self.assertEqual(mark, pf + "\n")
-                self.assertEqual(json.loads((out / "manifest.json").read_text())["platform"], pf)
-
-    def test_remote_package_has_no_elite_ui(self):
-        """A remote older than 2.4.0 is updated over USB (needs_usb): the remote package has no
-        "elite_ui" member, and no bin/arm/elite_ui.ota.gz is published, even when one lies around"""
-        from unittest import mock
-        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
-            arm = pathlib.Path(tmp) / "arm"
-            arm.mkdir()
-            for name in ("remote_ui", "elite_ui", "elite_ui.ota.gz"):
-                (arm / name).write_bytes(b"stand-in " + name.encode())
-            out = pathlib.Path(tmp) / "out"
-            # the build's platform (build/output/platform, which compile_all.sh writes) as in
-            # test_package_carries_the_platform_mark: the stand-in folder has none
-            with mock.patch.object(publish_ota, "ARM_SEARCH_PATHS", [arm]), \
-                 mock.patch.object(publish_ota, "build_platform", return_value="v4-time64"):
-                publish_ota.package_ota(out, "4.0.1")
-            with tarfile.open(out / "bin" / "arm" / "remote_ui.ota.gz") as tar:
-                names = tar.getnames()
-            self.assertIn("remote_ui", names)
-            self.assertNotIn("elite_ui", names)
-            files = json.loads((out / "manifest.json").read_text())["files"]
-            self.assertIn("bin/arm/remote_ui.ota.gz", files)
-            self.assertFalse([k for k in files if "elite_ui" in k])
-            self.assertFalse((out / "bin" / "arm" / "elite_ui.ota.gz").exists())
-
     def test_release_info_and_promotion(self):
         with tempfile.TemporaryDirectory() as tmp:
             t = pathlib.Path(tmp)
@@ -487,154 +441,6 @@ class PublishOta(unittest.TestCase):
             finally:
                 os.environ.clear()
                 os.environ.update(old)
-
-    def test_branch_by_major_version(self):
-        self.assertEqual(publish_ota.ota_branch("4.0.0"), "ota4")
-        self.assertEqual(publish_ota.ota_branch("v4.2.1"), "ota4")
-        self.assertEqual(publish_ota.ota_branch("10.0.0"), "ota4")
-        self.assertEqual(publish_ota.ota_branch("3.9.0"), "ota")
-        self.assertEqual(publish_ota.ota_branch("4.0.0", "beta"), "ota-beta")
-        with self.assertRaises(SystemExit):
-            publish_ota.check_ota_branch("4.0.0", "ota")
-        with self.assertRaises(SystemExit):
-            publish_ota.check_ota_branch("3.9.0", "ota4")
-        publish_ota.check_ota_branch("4.0.0", "ota-beta")
-
-    def test_package_and_push_of_a_v3_version_refused(self):
-        # this tree's binaries need the 6.18 system: no 3.x release from it (the default version
-        # is the tree's VERSION, still 3.x)
-        from unittest import mock
-        argv = ["publish_ota.py", "--version", "3.2.0", "--push", "--remote", "/nonexistent"]
-        with mock.patch.object(sys, "argv", argv), mock.patch.object(publish_ota, "package_ota") as pkg:
-            with self.assertRaises(SystemExit) as cm:
-                publish_ota.main()
-        self.assertIn("Linux 6.18", str(cm.exception))
-        pkg.assert_not_called()
-
-    def test_promote_picks_the_branch_and_the_pointer(self):
-        # release-promote.yml names no branch: a v4 staging goes to ota4 and VERSION_V4 onto ota,
-        # a v3 staging to ota without touching the pointer
-        from unittest import mock
-        with tempfile.TemporaryDirectory() as tmp:
-            t = pathlib.Path(tmp)
-            (t / "gitconfig").write_text("[user]\n\tname = t\n\temail = t@t\n")
-            env = {"GIT_CONFIG_GLOBAL": str(t / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
-            bare = t / "remote.git"
-            subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True, env={**os.environ, **env})
-
-            def tarball(version: str) -> pathlib.Path:
-                d = t / f"st-{version}"
-                d.mkdir()
-                (d / "manifest.json").write_text(json.dumps({"version": version, "files": {}}))
-                (d / "manifest.json.sig").write_text("ab" * 64 + "\n")
-                if version.startswith("4"):
-                    (d / "VERSION").write_text(version + "\n")
-                else:
-                    (d / "v2").mkdir()
-                    (d / "v2" / "VERSION").write_text(version + "\n")
-                tb = t / f"ota-staging-v{version}.tar.gz"
-                with tarfile.open(tb, "w:gz") as tar:
-                    for item in d.iterdir():
-                        tar.add(item, arcname=item.name)
-                return tb
-
-            def promote(tb: pathlib.Path):
-                text = (REPO_DIR / ".github" / "workflows" / "release-promote.yml").read_text()
-                self.assertNotIn("--branch", text)
-                self.assertIn("--v4-pointer-branch ota", text)
-                argv = ["publish_ota.py", "--promote", str(tb), "--push", "--remote", str(bare),
-                        "--v4-pointer-branch", "ota"]
-                with mock.patch.object(publish_ota, "STAGING_DIR", t / "staging"), mock.patch.object(sys, "argv", argv):
-                    publish_ota.main()
-
-            def show(ref: str) -> str:
-                return subprocess.run(["git", "--git-dir", str(bare), "show", ref], capture_output=True,
-                                      text=True).stdout.strip()
-
-            old = dict(os.environ)
-            os.environ.update(env)
-            try:
-                promote(tarball("3.9.0"))
-                self.assertEqual(publish_ota.branch_version(str(bare), "ota"), "3.9.0")
-                self.assertEqual(show("ota:VERSION_V4"), "", "no pointer from a v3 release")
-                promote(tarball("4.1.0"))
-                self.assertEqual(publish_ota.branch_version(str(bare), "ota4"), "4.1.0")
-                self.assertEqual(show("ota:VERSION_V4"), "4.1.0")
-                self.assertEqual(publish_ota.branch_version(str(bare), "ota"), "3.9.0", "the v3 release stays")
-                promote(tarball("3.9.5"))
-                self.assertEqual(publish_ota.branch_version(str(bare), "ota"), "3.9.5")
-                self.assertEqual(show("ota:VERSION_V4"), "4.1.0", "the pointer is kept, not set to 3.9.5")
-                # the 4.2.0 promotion pushed ota4, then its pointer push failed: the re-run writes it
-                with mock.patch.object(publish_ota, "publish_v4_pointer", side_effect=SystemExit("push failed")):
-                    with self.assertRaises(SystemExit):
-                        promote(tarball("4.2.0"))
-                self.assertEqual(publish_ota.branch_version(str(bare), "ota4"), "4.2.0")
-                self.assertEqual(show("ota:VERSION_V4"), "4.1.0")
-                promote(t / "ota-staging-v4.2.0.tar.gz")
-                self.assertEqual(show("ota:VERSION_V4"), "4.2.0", "re-run: pointer written")
-            finally:
-                os.environ.clear()
-                os.environ.update(old)
-
-    def test_v4_push_keeps_the_time64_pointer(self):
-        # a v4-time64 release writes VERSION_TIME64 onto ota4 (update.sh follow_time64 reads it):
-        # the force push of a later v4 release must keep it, or v4 Hubs stop crossing
-        with tempfile.TemporaryDirectory() as tmp:
-            t = pathlib.Path(tmp)
-            (t / "gitconfig").write_text("[user]\n\tname = t\n\temail = t@t\n")
-            env = {"GIT_CONFIG_GLOBAL": str(t / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
-            old = dict(os.environ)
-            os.environ.update(env)
-            try:
-                bare = t / "remote.git"
-                subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
-                for version, extra in (("4.0.1", {"VERSION_TIME64": "4.1.0\n"}), ("4.0.2", {})):
-                    st = t / f"st-{version}"
-                    st.mkdir()
-                    (st / "VERSION").write_text(version + "\n")
-                    for name, text in extra.items():
-                        (st / name).write_text(text)
-                    publish_ota.push_to_ota_branch(st, version, remote_url=str(bare), branch="ota4")
-                show = subprocess.run(["git", "--git-dir", str(bare), "show", "ota4:VERSION_TIME64"],
-                                      capture_output=True, text=True).stdout.strip()
-                self.assertEqual(publish_ota.branch_version(str(bare), "ota4"), "4.0.2")
-                self.assertEqual(show, "4.1.0")
-            finally:
-                os.environ.clear()
-                os.environ.update(old)
-
-    def test_release_version_input_with_a_v(self):
-        # the dispatch form's version "v4.0.0" must give tag v4.0.0 and VERSION 4.0.0, not vv4.0.0
-        text = (REPO_DIR / ".github" / "workflows" / "release.yml").read_text()
-        step = text[text.index("- name: Determine Version"):]
-        lines = step.split("\n")
-        start = next(i for i, ln in enumerate(lines) if ln.strip() == "run: |") + 1
-        indent = len(lines[start]) - len(lines[start].lstrip())
-        body = []
-        for ln in lines[start:]:
-            if ln.strip() and len(ln) - len(ln.lstrip()) < indent:
-                break
-            body.append(ln[indent:])
-        script = "\n".join(body)
-        for expr, value in (("${{ github.event_name }}", "workflow_dispatch"),
-                            ("${{ github.event.inputs.version }}", "v4.0.0"),
-                            ("${{ github.event.inputs.bump }}", "patch"),
-                            ("${{ github.ref }}", "refs/heads/main")):
-            script = script.replace(expr, value)
-        with tempfile.TemporaryDirectory() as tmp:
-            t = pathlib.Path(tmp)
-            calls = t / "calls"
-            for tool in ("python", "git"):
-                (t / tool).write_text(f'#!/bin/sh\necho "{tool} $*" >> "{calls}"\n')
-                (t / tool).chmod(0o755)
-            out = t / "out"
-            subprocess.run(["bash", "-e", "-c", script], check=True, cwd=t,
-                           env={**os.environ, "PATH": f"{t}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(out)})
-            self.assertEqual(out.read_text().strip(), "version=4.0.0")
-            log = calls.read_text()
-            self.assertIn("python scripts/bump_version.py --version 4.0.0\n", log)
-            self.assertIn("git tag v4.0.0\n", log)
-            self.assertNotIn("vv4", log)
 
     def test_release_rerun_replaces_the_assets(self):
         # a re-run keeps the release; sha256sums.txt of the new run must not list the old archives

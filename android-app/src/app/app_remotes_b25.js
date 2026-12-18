@@ -204,7 +204,7 @@ export class HarmonyAppRemotesB25 extends HarmonyAppHarmonySearch {
       const actTargetSel = document.getElementById('b25TargetActivity');
       if (actTargetSel) actTargetSel.value = actTargetId;
     }
-    this.updateB25CommandDropdown(mapping?.command, mapping?.commandId || '');
+    this.updateB25CommandDropdown(mapping?.command);
 
     if (openModal) {
       const m = document.getElementById('b25BtnModal');
@@ -212,24 +212,12 @@ export class HarmonyAppRemotesB25 extends HarmonyAppHarmonySearch {
     }
   }
 
-  updateB25CommandDropdown(curVal, curCmdId = '') {
+  updateB25CommandDropdown(curVal) {
     const devId = document.getElementById('b25TargetDevice')?.value;
     const cmdSel = document.getElementById('b25TargetCommand');
     if (!cmdSel) return;
     const dev = (this.inventory.devices || []).find(d => String(d.id) === String(devId));
-    const cmds = dev?.commands || [];
-    const counts = {};
-    cmds.forEach(c => { const k = String(c.name || '').toLowerCase(); counts[k] = (counts[k] || 0) + 1; });
-    const hasIdMatch = Boolean(curCmdId && cmds.some(c => c.id === curCmdId));
-    let matched = false;
-    cmdSel.innerHTML = cmds.map(c => {
-      const dup = counts[String(c.name || '').toLowerCase()] > 1;
-      const badge = c.transport === 'plugin' && c.plugin ? c.plugin : (c.transport ? c.transport.toUpperCase() : '');
-      const label = (dup && badge) ? `${c.name} [${badge}]` : c.name;
-      const sel = !matched && (hasIdMatch ? c.id === curCmdId : c.name === curVal);
-      if (sel) matched = true;
-      return `<option value="${escapeHtml(c.name)}" data-cmd-id="${escapeHtml(c.id || '')}" data-tr="${escapeHtml(c.transport || '')}" data-plug="${escapeHtml(c.plugin || '')}" ${sel ? 'selected' : ''}>${escapeHtml(label)}</option>`;
-    }).join('');
+    cmdSel.innerHTML = (dev?.commands || []).map(c => `<option value="${escapeHtml(c.name)}" ${c.name === curVal ? 'selected' : ''}>${escapeHtml(c.name)}</option>`).join('');
   }
 
   toggleB25ActionFields() {
@@ -253,21 +241,13 @@ export class HarmonyAppRemotesB25 extends HarmonyAppHarmonySearch {
       delete this.b25MapData.activities[actId][this.b25SelectedBtn];
     } else if (type === 'device_cmd') {
       const devId = document.getElementById('b25TargetDevice')?.value;
-      const cmdSel = document.getElementById('b25TargetCommand');
-      const cmd = cmdSel?.value;
-      const selOpt = cmdSel?.selectedOptions?.[0] || cmdSel?.options?.[cmdSel.selectedIndex];
-      const cmdId = selOpt?.dataset?.cmdId || '';
-      const tr = selOpt?.dataset?.tr || '';
-      const plug = selOpt?.dataset?.plug || '';
+      const cmd = document.getElementById('b25TargetCommand')?.value;
       this.b25MapData.activities[actId][this.b25SelectedBtn] = {
         action: 'device_cmd',
         type: 'device_cmd',
         deviceId: devId,
         targetDevice: devId,
-        command: cmd,
-        ...(cmdId ? { commandId: cmdId } : {}),
-        ...(tr ? { transport: tr } : {}),
-        ...(plug ? { plugin: plug } : {})
+        command: cmd
       };
     } else if (type === 'activity_start') {
       const actTarget = document.getElementById('b25TargetActivity')?.value;
@@ -319,20 +299,6 @@ export class HarmonyAppRemotesB25 extends HarmonyAppHarmonySearch {
     } finally {
       if (btn) btn.textContent = t('save_all_mappings');
     }
-  }
-
-  async clearAllB25Mappings() {
-    const ok = await showConfirm(
-      t('clear_b25_mappings_confirm', 'Clear all button mappings of the Bluetooth remote in the editor? The Hub keeps its map until you save.'),
-      { title: t('clear_remote_mappings', 'Clear Remote Mappings'), okText: t('clear', 'Clear') }
-    );
-    if (!ok) return;
-
-    // Only the editor's copy, keeping the remote's name and address: Save All Mappings writes it
-    this.b25MapData = { ...(this.b25MapData || { remote: { name: 'Homatics B25', bdaddr: '' } }), activities: {} };
-    this.updateB25ButtonStates();
-    this.selectB25Button(this.b25SelectedBtn || 'power', false);
-    showToast(t('b25_map_cleared', 'Mappings cleared in the editor. Save All Mappings to write the change to the Hub.'), 'info');
   }
 
   autoMapB25Preset() {

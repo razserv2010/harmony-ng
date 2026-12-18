@@ -28,17 +28,7 @@
       "connected": false,
       "paired": true,
       "cid": 2,
-      "profile": "keyboard",
-      "pages": [
-        "keyboard",
-        "media",
-        "mouse"
-      ],
-      "paired_pages": [
-        "keyboard",
-        "media",
-        "mouse"
-      ]
+      "profile": "keyboard"
     },
     {
       "addr": "AA:BB:CC:DD:EE:FF",
@@ -46,17 +36,7 @@
       "connected": true,
       "paired": true,
       "cid": 6,
-      "profile": "keyboard",
-      "pages": [
-        "keyboard",
-        "media",
-        "mouse"
-      ],
-      "paired_pages": [
-        "keyboard",
-        "media",
-        "mouse"
-      ]
+      "profile": "keyboard"
     }
   ],
   "ok": true,
