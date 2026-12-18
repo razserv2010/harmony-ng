@@ -1,0 +1,34 @@
+name: Local 3.1.2 remote checks
+on:
+  push:
+    branches: [local/raz-3.1.2-he7.1-hc1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  remote-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Host regression tests
+        run: bash tools/hebrew/test_preview.sh
+      - name: Command transport and existing local features
+        run: bash tools/hebrew/test_commands.sh
+      - name: Command memory safety
+        run: bash tools/hebrew/test_commands_sanitized.sh
+      - name: Installer rollback tests
+        run: python3 tests/test_command_installer.py
+      - name: Verify packaged artifacts
+        working-directory: local-builds/3.1.2-he7.1-hc1
+        run: |
+          sha256sum -c SHA256SUMS
+          python3 - <<'PYCODE'
+          import pathlib, zipfile, hashlib, json
+          for path in pathlib.Path('.').glob('*.zip'):
+              with zipfile.ZipFile(path) as z:
+                  assert z.testzip() is None
+                  prefix = path.stem + '/'
+                  manifest = json.loads(z.read(prefix + 'manifest.json'))
+                  assert hashlib.sha256(z.read(prefix + 'remote_ui')).hexdigest() == manifest['remote_ui_sha256']
+          PYCODE

@@ -50,6 +50,16 @@ static void queue_name_tail(push_queue_t *q, uint8_t slot, uint8_t kind, int idx
     }
 }
 
+/* New remotes advertise a second capability byte. Old remotes get exactly
+ * the original 12-byte packet, no extra label frames. */
+static void queue_button_label(push_queue_t *q, uint8_t slot, int idx, const char *label) {
+    if (slot < 1 || slot > MAX_PAIRED_REMOTES ||
+        !(g_remote_versions[slot - 1].caps2 & RF_CAP2_BUTTON_LABELS)) return;
+    char bounded[RF_BUTTON_LABEL_SIZE];
+    rf_label_copy(bounded, sizeof(bounded), label);
+    if (strlen(bounded) > 12) queue_name_tail(q, slot, 2, idx, bounded, 0);
+}
+
 /* A custom icon an on-screen button uses: sent after the push (8b), as the activity and device
    icons are */
 typedef struct {
@@ -495,6 +505,7 @@ static void *config_push_once(void *arg) {
 
                             rf_build_frame(&f, target_slot, RF_MSG_BUTTON_LIST_CHUNK, ++g_tx_seq, RF_FLAG_ACK_REQ, payload, 25);
                             push_queue_add(&queue[t], &f);
+                            queue_button_label(&queue[t], target_slot, btn_count, label);
                             cJSON *jicon = cJSON_GetObjectItem(sitem, "icon");
                             queue_button_icon(&queue[t], target_slot, btn_count,
                                               cJSON_IsString(jicon) ? jicon->valuestring : NULL,
@@ -532,6 +543,7 @@ static void *config_push_once(void *arg) {
                 rf_build_frame(&f, target_slot, RF_MSG_BUTTON_LIST_CHUNK, ++g_tx_seq, RF_FLAG_ACK_REQ, payload, 25);
                 push_queue_add(&queue[t], &f);
                 if (entries[i].ctype == 0x01) {
+                    queue_button_label(&queue[t], target_slot, btn_count, entries[i].label);
                     queue_button_icon(&queue[t], target_slot, btn_count, entries[i].icon,
                                       btn_custom[t], &btn_custom_count[t]);
                 }

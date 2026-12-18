@@ -770,8 +770,7 @@ void load_rf_config(void) {
             if (jctx && jlbl && cJSON_IsString(jctx) && cJSON_IsString(jlbl)) {
                 strncpy(g_rf_buttons[g_rf_button_count].context_id, jctx->valuestring, 12);
                 g_rf_buttons[g_rf_button_count].context_id[12] = '\0';
-                strncpy(g_rf_buttons[g_rf_button_count].label, jlbl->valuestring, 15);
-                g_rf_buttons[g_rf_button_count].label[15] = '\0';
+                rf_label_copy(g_rf_buttons[g_rf_button_count].label, sizeof(g_rf_buttons[0].label), jlbl->valuestring);
                 g_rf_buttons[g_rf_button_count].context_type = jctype ? (uint8_t)jctype->valueint : 0;
                 g_rf_buttons[g_rf_button_count].action_type = jatype ? (uint8_t)jatype->valueint : 1;
                 cJSON *jbidx = cJSON_GetObjectItem(b, "bidx");
@@ -976,7 +975,7 @@ void record_activity_start(const char *id) {
     pthread_mutex_unlock(&g_render_mutex);
 }
 
-void apply_theme(const char *name) {
+static void apply_theme_visual(const char *name) {
     if (name && strcmp(name, g_theme.name) == 0) return;
     pthread_mutex_lock(&g_render_mutex); /* the old theme's fonts are freed */
     theme_load(name);
@@ -988,14 +987,50 @@ void apply_theme(const char *name) {
     g_screen_dirty = true;
 }
 
+/* Automatic changes are visual only: never rewrite NAND or overwrite the manual choice. */
+void apply_theme(const char *name) {
+    if (!name) return;
+    char copy[32];
+    snprintf(copy, sizeof(copy), "%s", name);
+    apply_theme_visual(copy);
+    snprintf(g_theme_manual, sizeof(g_theme_manual), "%s", g_theme.name);
+}
+
+bool theme_schedule_is_night(int hour, int start, int end) {
+    if (hour < 0 || hour > 23 || start < 0 || start > 23 || end < 0 || end > 23) return false;
+    /* Same hours mean no night window, as with the existing key backlight. */
+    return start > end ? (hour >= start || hour < end) : (hour >= start && hour < end);
+}
+
+void theme_schedule_tick(time_t now) {
+    if (!g_screen_on || !g_theme_auto) return;
+    struct tm local;
+    if (!localtime_r(&now, &local)) return;
+    const char *target = theme_schedule_is_night(local.tm_hour, g_night_start_hour, g_night_end_hour)
+        ? g_theme_night : g_theme_day;
+    static char unavailable[32] = "";
+    if (!strcmp(target, g_theme.name) || !strcmp(target, unavailable)) return;
+    /* A removed package must not cause a reload/fallback on every frame. */
+    if (theme_available(target)) {
+        unavailable[0] = '\0';
+        apply_theme_visual(target);
+    } else {
+        snprintf(unavailable, sizeof(unavailable), "%s", target);
+    }
+}
+
 /* Theme of a remote whose settings name none (first start, older settings file) */
 #define DEFAULT_THEME "colourful"
 
 void load_settings_conf(void) {
     bool theme_set = false;
+    g_theme_auto = false;
+    snprintf(g_theme_day, sizeof(g_theme_day), "light");
+    snprintf(g_theme_night, sizeof(g_theme_night), "dark");
     FILE *f = fopen(SETTINGS_CONFIG_FILE, "r");
     if (!f) {
         theme_load(DEFAULT_THEME);
+        snprintf(g_theme_manual, sizeof(g_theme_manual), "%s", g_theme.name);
         return;
     }
     char line[128];
@@ -1016,10 +1051,14 @@ void load_settings_conf(void) {
                 }
             }
             else if (strcmp(key, "btn_backlight") == 0) g_btn_backlight_mode = (val >= 0 && val <= 2) ? val : 2;
+            else if (strcmp(key, "key_screen_wake") == 0) { if (val == 0 || val == 1) g_key_screen_wake = val != 0; }
+            else if (strcmp(key, "touch_wake_only") == 0) { if (val == 0 || val == 1) g_touch_wake_only = val != 0; }
             else if (strcmp(key, "clean_wake") == 0) g_clean_wake = (val != 0);
             else if (strcmp(key, "night_start") == 0) g_night_start_hour = (val >= 0 && val <= 23) ? val : 22;
             else if (strcmp(key, "night_end") == 0) g_night_end_hour = (val >= 0 && val <= 23) ? val : 7;
             else if (strcmp(key, "timeout") == 0) g_timeout_seconds = val;
+            else if (strcmp(key, "list_text_size") == 0) g_list_text_size = (val >= 0 && val <= 3) ? val : 0;
+            else if (strcmp(key, "list_text_color") == 0) g_list_text_color = (val >= 0 && val <= 8) ? val : 0;
             else if (strcmp(key, "brightness") == 0) g_brightness_val = (val >= 1 && val <= 5) ? val : 2;
             else if (strcmp(key, "screen") == 0) g_screen_on = (val != 0);
             else if (strcmp(key, "confirm_act") == 0 || strcmp(key, "confirm") == 0) g_confirm_activity = (val != 0);
@@ -1029,6 +1068,9 @@ void load_settings_conf(void) {
             else if (strcmp(key, "language") == 0 || strcmp(key, "lang") == 0) {
                 g_language = remote_lang_from_code(sval);
             }
+            else if (strcmp(key, "theme_auto") == 0) g_theme_auto = (val == 1);
+            else if (strcmp(key, "theme_day") == 0 && strlen(sval) < 32 && !strchr(sval, '/')) snprintf(g_theme_day, sizeof(g_theme_day), "%s", sval);
+            else if (strcmp(key, "theme_night") == 0 && strlen(sval) < 32 && !strchr(sval, '/')) snprintf(g_theme_night, sizeof(g_theme_night), "%s", sval);
             else if (strcmp(key, "theme") == 0) {
                 theme_load(sval);
                 theme_set = true;
@@ -1054,6 +1096,7 @@ void load_settings_conf(void) {
     }
     fclose(f);
     if (!theme_set) theme_load(DEFAULT_THEME);
+    snprintf(g_theme_manual, sizeof(g_theme_manual), "%s", g_theme.name);
     /* 0 kept the screen on, and the remote awake, until the battery was empty */
     g_timeout_seconds = rf_clamp_screen_timeout(g_timeout_seconds);
     if (access("/data/debug_logging.conf", F_OK) == 0) {
@@ -1078,10 +1121,14 @@ void save_settings_conf(void) {
         "gyro=%d\n"
         "deep_standby=%d\n"
         "btn_backlight=%d\n"
+        "key_screen_wake=%d\n"
+        "touch_wake_only=%d\n"
         "clean_wake=%d\n"
         "night_start=%d\n"
         "night_end=%d\n"
         "timeout=%d\n"
+        "list_text_size=%d\n"
+        "list_text_color=%d\n"
         "brightness=%d\n"
         "screen=1\n"
         "no_screen=%d\n"
@@ -1093,6 +1140,9 @@ void save_settings_conf(void) {
         "slot=%d\n"
         "language=%s\n"
         "theme=%s\n"
+        "theme_auto=%d\n"
+        "theme_day=%s\n"
+        "theme_night=%s\n"
         "layout=%s\n"
         "order=%s\n"
         "tz=%s\n",
@@ -1104,10 +1154,14 @@ void save_settings_conf(void) {
         g_gyro_enabled ? 1 : 0,
         g_deep_standby_min,
         g_btn_backlight_mode,
+        g_key_screen_wake ? 1 : 0,
+        g_touch_wake_only ? 1 : 0,
         g_clean_wake ? 1 : 0,
         g_night_start_hour,
         g_night_end_hour,
         g_timeout_seconds,
+        g_list_text_size,
+        g_list_text_color,
         g_brightness_val,
         g_no_screen_mode ? 1 : 0,
         g_log_level,
@@ -1117,7 +1171,10 @@ void save_settings_conf(void) {
         g_confirm_activity ? 1 : 0,
         g_remote_slot,
         remote_lang_code(g_language),
-        g_theme.name,
+        g_theme_manual,
+        g_theme_auto ? 1 : 0,
+        g_theme_day,
+        g_theme_night,
         g_home_layout == HOME_LAYOUT_GRID ? "grid" : g_home_layout == HOME_LAYOUT_LIST ? "list"
                                  : g_home_layout == HOME_LAYOUT_CAROUSEL ? "carousel" : "theme",
         g_activity_order == ACTIVITY_ORDER_MOST_USED ? "used" : "yours",

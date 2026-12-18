@@ -97,6 +97,7 @@ typedef struct {
 typedef struct {
     char sw_version[32];
     uint8_t config_version;
+    uint8_t caps2;            /* extended capabilities in VERSION_REPORT payload[5] */
     uint8_t caps;             /* RF_CAP_* from the remote's VERSION_REPORT */
     uint64_t last_report_ms;
     char remote_id[32];       /* factory unit id from RF_MSG_UNIT_ID; empty until reported */

@@ -3,13 +3,24 @@
 #include "remote_config.h"
 #include "remote_rf.h"
 #include "remote_ui_scroll.h"
+#include "remote_command_text.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+static bool label_is_rtl(const char *text) {
+    const unsigned char *p = (const unsigned char *)text;
+    for (; *p; ++p) {
+        if ((*p == 0xd7 && p[1] >= 0x90 && p[1] <= 0xbf) ||
+            (*p == 0xd6 && p[1] >= 0x90 && p[1] <= 0xbf)) return true;
+        if ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z')) return false;
+    }
+    return false;
+}
+
 void execute_active_dev_cmd(int filtered_idx) {
-    char label[32] = {0};
+    char label[RF_BUTTON_LABEL_SIZE] = {0};
     uint8_t btn_idx = 0, atype = 1;
     if (get_active_dev_cmd_item(filtered_idx, label, sizeof(label), &btn_idx, &atype, NULL, 0, NULL) == 0) {
         if (atype == 2) {
@@ -26,6 +37,7 @@ void execute_active_dev_cmd(int filtered_idx) {
 void render_devices_screen(void) {
     int start_y = UI_CONTENT_Y;
     int card_h = LIST_ROW_H;
+    const font_aa_t *list_font = fb_list_font();
     int total = get_active_dev_cmd_count();
 
     if (total <= 0) {
@@ -48,7 +60,7 @@ void render_devices_screen(void) {
         uint16_t bg = is_sel ? RGB_CARD_SEL : RGB_CARD;
         uint16_t border = is_sel ? RGB_TEAL : g_theme.pal.outline;
 
-        char label[32] = {0};
+        char label[RF_BUTTON_LABEL_SIZE] = {0};
         char icon_key[24] = {0};
         uint8_t bidx = 0, atype = 1;
         uint16_t icon_id = 0;
@@ -59,17 +71,22 @@ void render_devices_screen(void) {
 
         char btn_icon_path[128] = {0};
         /* the icon the Hub sent (RF_MSG_BUTTON_ICON), else one guessed from the key or label */
+        bool rtl = label_is_rtl(label);
         bool has_btn_icon = resolve_button_icon_id(icon_id, btn_icon_path, sizeof(btn_icon_path)) ||
                             resolve_button_icon(icon_key, label, btn_icon_path, sizeof(btn_icon_path));
         if (has_btn_icon) {
-            has_btn_icon = blit_png_file(14, y + (card_h - 22) / 2, 22, 22, btn_icon_path);
+            has_btn_icon = blit_png_file(rtl ? FB_WIDTH - 36 : 14, y + (card_h - 22) / 2, 22, 22, btn_icon_path);
         }
 
-        int text_x = has_btn_icon ? 42 : 16;
-        fb_draw_text_aa(text_x, y + 9, label, is_sel ? RGB_WHITE : RGB_CYAN, &g_font_main);
+        int left = rtl ? 30 : (has_btn_icon ? 42 : 16);
+        int right = rtl ? (has_btn_icon ? FB_WIDTH - 42 : FB_WIDTH - 16) : FB_WIDTH - 30;
+        char fitted[RF_BUTTON_LABEL_SIZE];
+        fb_fit_text_aa(fitted, sizeof(fitted), label, list_font, right - left);
+        int text_x = rtl ? right - fb_text_width_aa(fitted, list_font) : left;
+        fb_draw_text_aa(text_x, y + (card_h-list_font->height)/2, fitted, fb_list_color(is_sel), list_font);
 
         if (is_sel) {
-            fb_draw_text_aa(FB_WIDTH - 24, y + 8, ">", RGB_CYAN, &g_font_title);
+            fb_draw_text_aa(rtl ? 16 : FB_WIDTH - 24, y + 8, rtl ? "<" : ">", RGB_CYAN, &g_font_title);
         }
     }
     fb_clip_reset();
@@ -168,6 +185,7 @@ void render_device_browser_view(void) {
     if (g_browse_dev >= g_rf_device_count) g_browse_dev = -1;
     int start_y = browser_list_y();
     int card_h = LIST_ROW_H;
+    const font_aa_t *list_font = fb_list_font();
     int total = browser_item_count();
     if (g_browse_sel >= total) g_browse_sel = 0;
 
@@ -196,31 +214,37 @@ void render_device_browser_view(void) {
         if (y >= g.y + g.rows * LIST_ROW_PITCH) break;
         bool is_sel = (idx == g_browse_sel);
         const rf_dev_cmd_t *c = (g_browse_dev >= 0) ? browser_cmd(idx) : NULL;
-        const char *label = (g_browse_dev < 0) ? g_rf_devices[idx].name : (c ? c->name : "");
+        char command_label[23];
+        remote_command_display_copy(command_label, sizeof(command_label), c ? c->name : "");
+        const char *label = (g_browse_dev < 0) ? g_rf_devices[idx].name : command_label;
 
         fb_fill_rect(8, y, FB_WIDTH - 16, card_h, is_sel ? RGB_CARD_SEL : RGB_CARD);
         fb_draw_rect(8, y, FB_WIDTH - 16, card_h, is_sel ? RGB_TEAL : g_theme.pal.outline);
 
         /* Device images are 45 px line art, drawn at 28 px; command glyphs stay at 22 px */
+        bool rtl = label_is_rtl(label);
         int icon_size = g_browse_dev < 0 ? 28 : 22;
+        int icon_x = rtl ? FB_WIDTH-14-icon_size : 14;
         char dev_icon_path[128] = {0};
         bool has_icon = false;
         if (g_browse_dev < 0) {
             if (resolve_device_icon(g_rf_devices[idx].icon_id, g_rf_devices[idx].icon, g_rf_devices[idx].name, g_rf_devices[idx].id, dev_icon_path, sizeof(dev_icon_path))) {
-                has_icon = blit_png_file(14, y + (card_h - icon_size) / 2, icon_size, icon_size, dev_icon_path);
+                has_icon = blit_png_file(icon_x, y + (card_h - icon_size) / 2, icon_size, icon_size, dev_icon_path);
             }
         } else {
             if (resolve_button_icon(NULL, label, dev_icon_path, sizeof(dev_icon_path))) {
-                has_icon = blit_png_file(14, y + (card_h - icon_size) / 2, icon_size, icon_size, dev_icon_path);
+                has_icon = blit_png_file(icon_x, y + (card_h - icon_size) / 2, icon_size, icon_size, dev_icon_path);
             }
         }
 
-        int text_x = has_icon ? 14 + icon_size + 6 : 16;
+        int left = rtl ? 30 : (has_icon ? 14+icon_size+6 : 16);
+        int right = rtl ? (has_icon ? FB_WIDTH-14-icon_size-6 : FB_WIDTH-16) : FB_WIDTH-30;
         char fit[RF_NAME_SIZE];
-        fb_fit_text_aa(fit, sizeof(fit), label, &g_font_main, FB_WIDTH - 30 - text_x);
-        fb_draw_text_aa(text_x, y + 9, fit, is_sel ? RGB_WHITE : RGB_CYAN, &g_font_main);
+        fb_fit_text_aa(fit, sizeof(fit), label, list_font, right-left);
+        int text_x = rtl ? right-fb_text_width_aa(fit,list_font) : left;
+        fb_draw_text_aa(text_x, y + (card_h-list_font->height)/2, fit, fb_list_color(is_sel), list_font);
         if (g_browse_dev < 0) {
-            fb_draw_text_aa(FB_WIDTH - 24, y + 8, ">", is_sel ? RGB_CYAN : RGB_TEXT_MUTED, &g_font_title);
+            fb_draw_text_aa(rtl ? 16 : FB_WIDTH - 24, y + 8, rtl ? "<" : ">", is_sel ? RGB_CYAN : RGB_TEXT_MUTED, &g_font_title);
         }
     }
     fb_clip_reset();

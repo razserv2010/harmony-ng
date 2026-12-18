@@ -195,6 +195,7 @@ void rf_slot_forget(uint8_t slot) {
     snprintf(v->sw_version, sizeof(v->sw_version), "%s", "unknown");
     v->config_version = 0;
     v->caps = 0;
+    v->caps2 = 0;
     v->last_report_ms = 0;
     v->remote_id[0] = '\0';
     v->skin = 0;
@@ -837,8 +838,8 @@ int rf_state_version_json(int slot, char *buf, size_t len) {
         size_t el = strlen(extra);
         snprintf(extra + el, sizeof(extra) - el, ",\"skin\":%u", (unsigned)v->skin);
     }
-    n = snprintf(buf, len, "{\"slot\":%d,\"version\":\"%s\",\"config_version\":%d,\"caps\":%d%s,\"timestamp\":%ld}\n",
-                 slot, v->sw_version, v->config_version, v->caps, extra, (long)time(NULL));
+    n = snprintf(buf, len, "{\"slot\":%d,\"version\":\"%s\",\"config_version\":%d,\"caps\":%d,\"caps2\":%d%s,\"timestamp\":%ld}\n",
+                 slot, v->sw_version, v->config_version, v->caps, v->caps2, extra, (long)time(NULL));
     return (n > 0 && (size_t)n < len) ? n : -1;
 }
 
@@ -877,6 +878,8 @@ void rf_state_load_version_file(int slot) {
             cJSON *jv = cJSON_GetObjectItem(vroot, "version");
             cJSON *jcv = cJSON_GetObjectItem(vroot, "config_version");
             cJSON *jcaps = cJSON_GetObjectItem(vroot, "caps");
+            cJSON *jcaps2 = cJSON_GetObjectItem(vroot, "caps2");
+            v->caps2 = cJSON_IsNumber(jcaps2) ? ((uint8_t)jcaps2->valueint & RF_CAP2_BUTTON_LABELS) : 0;
             cJSON *jid = cJSON_GetObjectItem(vroot, "remote_id");
             cJSON *jskin = cJSON_GetObjectItem(vroot, "skin");
             if (cJSON_IsNumber(jskin) && jskin->valueint > 0 && jskin->valueint < 256) v->skin = (uint8_t)jskin->valueint;

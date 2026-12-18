@@ -1,3 +1,4 @@
+#include "remote_config.h"
 #include "remote_ui.h"
 #include "remote_fb.h"
 #include "remote_power.h"
@@ -26,7 +27,7 @@ void show_notice(const char *msg, int duration_ms) {
     g_screen_dirty = true;
 }
 
-/* Right side of the status bar, laid out from the right edge: time, battery, USB, RF link,
+/* Right side of the status bar, laid out from the right edge: time, battery percentage, battery, USB, RF link,
    NAV indicator, update badge. The gear sits alone at the left. */
 #define HDR_Y 9
 
@@ -43,11 +44,17 @@ static const char *link_badge(const link_quality_t *q) {
 
 void header_layout(header_layout_t *l) {
     int x = FB_WIDTH - 4 - fb_text_width_aa("00:00", &g_font_main); /* time */
-    x -= 4 + BATT_W + 4;                                             /* battery */
+    x -= 4 + fb_text_width_aa("100%", &g_font_main) + 4 + BATT_W + 4;                                             /* battery */
     if (strcmp(g_battery_info.powersource, "usb") == 0) x -= 2 + 18; /* USB */
     link_quality(get_monotonic_ms(), &l->link);
     const char *badge = link_badge(&l->link);
-    l->link_w = badge ? 6 + 8 * (int)strlen(badge) : LINK_BARS_W;
+    l->link_w = badge ? 6 + (g_language == REMOTE_LANG_HE ? fb_text_width_aa(badge, &g_font_main) : 8 * (int)strlen(badge)) : LINK_BARS_W;
+    /* Keep status badges clear of the gear, including USB + NAV + update at 100%.
+     * A long link warning is fitted inside its badge; tapping still opens full link details. */
+    bool ota_avail = g_update_ota_available && harmony_version_compare(g_hub_ota_version, HARMONY_REMOTE_VERSION) > 0;
+    int reserved = (!g_touch_enabled ? 28 : 0) + ((g_update_config_available || ota_avail) ? 24 : 0);
+    int available = x - 4 - reserved - HDR_GEAR_W - 4;
+    if (badge && l->link_w > available) l->link_w = available > LINK_BARS_W ? available : LINK_BARS_W;
     l->link_x = x - l->link_w;
     x -= 4 + l->link_w;
     l->nav_x = -1;
@@ -56,7 +63,6 @@ void header_layout(header_layout_t *l) {
         x -= 6 + l->nav_w;
         l->nav_x = x;
     }
-    bool ota_avail = g_update_ota_available && harmony_version_compare(g_hub_ota_version, HARMONY_REMOTE_VERSION) > 0;
     l->update_x = -1;
     l->update_w = 18;
     if (g_update_config_available || ota_avail) {
@@ -76,6 +82,7 @@ void render_header(void) {
         fb_draw_cog(17, 17, gear_col);
     }
 
+    read_remote_battery();
     header_layout_t l;
     header_layout(&l);
 
@@ -108,7 +115,13 @@ void render_header(void) {
     if (badge) {
         fb_fill_rect(x, HDR_Y, l.link_w, 16, RGB_RED);
         fb_draw_rect(x, HDR_Y, l.link_w, 16, RGB_WHITE);
-        fb_draw_text(x + 3, HDR_Y + 4, badge, RGB_WHITE, RGB_RED, 1);
+        if (g_language == REMOTE_LANG_HE || 6 + 8 * (int)strlen(badge) > l.link_w) {
+            char fit[64];
+            fb_fit_text_aa(fit, sizeof(fit), badge, &g_font_main, l.link_w - 6);
+            fb_draw_text_aa(x + 3, HDR_Y, fit, RGB_WHITE, &g_font_main);
+        } else {
+            fb_draw_text(x + 3, HDR_Y + 4, badge, RGB_WHITE, RGB_RED, 1);
+        }
     } else {
         /* Signal bars, like Wi-Fi: one bar is amber */
         uint16_t on = l.link.bars == 1 ? RGB_YELLOW : RGB_TEAL;
@@ -118,8 +131,6 @@ void render_header(void) {
         }
     }
     x += l.link_w;
-
-    read_remote_battery();
     if (strcmp(g_battery_info.powersource, "usb") == 0) {
         blit_png_file(x + 2, HDR_Y, 18, 14, "/opt/luadraws/appscommon/asset/header/usb.png");
         x += 2 + 18;
@@ -134,6 +145,14 @@ void render_header(void) {
     int fw = (bw - 4) * pct / 100;
     if (fw < 1) fw = 1;
     fb_fill_rect(bx + 2, by + 2, fw, HDR_GLYPH_H - 4, fill);
+
+    /* Use the same cached percentage as the icon; no additional battery polling or RF traffic.
+     * Reserve 100% even at one digit, so other status items never jump as the level changes. */
+    char percent_text[8];
+    snprintf(percent_text, sizeof(percent_text), "%d%%", pct);
+    int percent_right = FB_WIDTH - 8 - fb_text_width_aa("00:00", &g_font_main);
+    fb_draw_text_aa(percent_right - fb_text_width_aa(percent_text, &g_font_main), HDR_Y,
+                    percent_text, RGB_WHITE, &g_font_main);
 
     time_t now = ui_wall_time();
     struct tm *tm_info = localtime(&now);
@@ -305,7 +324,10 @@ void render_frame(void) {
     }
 
     if (g_notice_until_ms > get_monotonic_ms() && g_notice_msg[0]) {
-        int nw = fb_text_width_aa(g_notice_msg, &g_font_main);
+        char notice_fit[256];
+        const char *notice=g_notice_msg;
+        if (g_language == REMOTE_LANG_HE) notice=fb_fit_text_aa(notice_fit,sizeof(notice_fit),notice,&g_font_main,FB_WIDTH-24);
+        int nw = fb_text_width_aa(notice, &g_font_main);
         int box_w = nw + 16;
         if (box_w > FB_WIDTH - 8) box_w = FB_WIDTH - 8;
         int box_h = 28;
@@ -313,7 +335,7 @@ void render_frame(void) {
         int box_y = FB_HEIGHT - 68;
         fb_fill_rect(box_x, box_y, box_w, box_h, RGB_CARD);
         fb_draw_rect(box_x, box_y, box_w, box_h, RGB_TEAL);
-        fb_draw_text_aa(box_x + (box_w - nw) / 2, box_y + 7, g_notice_msg, RGB_WHITE, &g_font_main);
+        fb_draw_text_aa(box_x + (box_w - nw) / 2, box_y + 7, notice, RGB_WHITE, &g_font_main);
     }
 }
 
@@ -336,6 +358,7 @@ static const char *screen_name(void) {
 
 void render_screen(void) {
     if (!g_fb_mem || !g_screen_on) return;
+    theme_schedule_tick(time(NULL));
     pthread_mutex_lock(&g_render_mutex);
 
     /* Cleared before drawing: the RF and power threads set the flag when they change what the

@@ -9,7 +9,9 @@
  * Deployment requires force deploy using updated deploy scripts.
  */
 #define HARMONY_VERSION "3.1.2"
+#ifndef HARMONY_REMOTE_VERSION
 #define HARMONY_REMOTE_VERSION HARMONY_VERSION
+#endif
 
 #ifndef HARMONY_COMMIT
 #define HARMONY_COMMIT "dev"

@@ -29,6 +29,8 @@
 static void usage(void) {
     fprintf(stderr,
         "usage: remote_render render|sheet|compare|rasterize|font [options] -o out.png\n"
+        "  --language CODE   remote UI language (en, de, fr, nl, es, it, he)\n"
+        "  --settings-page N settings subpage 0..9 (render)\n"
         "  --root DIR        directory laid out like the remote's filesystem\n"
         "  --view NAME       activities|menu|hint|link|charging|commands|devices|device|settings|pairing|not-paired|sync|\n                    help-wait|help-question|help-done (render; help views need --active)\n"
         "  --select N        selected list row (render)\n"
@@ -201,6 +203,8 @@ int main(int argc, char **argv) {
         int hh, mm;
 #define TAKE() do { if (!v) usage(); i++; } while (0)
         if (!strcmp(a, "-o")) { TAKE(); out = v; }
+        else if (!strcmp(a, "--language")) { TAKE(); o.language = v; }
+        else if (!strcmp(a, "--settings-page")) { TAKE(); o.settings_page = atoi(v); }
         else if (!strcmp(a, "--root")) { TAKE(); o.root = v; }
         else if (!strcmp(a, "--view")) { TAKE(); o.view = v; }
         else if (!strcmp(a, "--select")) { TAKE(); o.select = atoi(v); }

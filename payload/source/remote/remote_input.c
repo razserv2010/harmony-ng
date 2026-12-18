@@ -563,7 +563,13 @@ void handle_navigation_key(int code, int value) {
                         g_factory_reset_stage = 0;
                         g_suspend_countdown_start_ms = 0;
                         g_selected_sub_item = was_suspend ? SETTINGS_POWER_SUSPEND_ITEM : (was_reboot ? 1 : 2);
-                    } else if (g_settings_subview != SETTINGS_VIEW_CATEGORIES) {
+                    } else if (g_settings_subview == SETTINGS_VIEW_THEME_SCHEDULE) {
+                g_settings_subview = SETTINGS_VIEW_TEXT;
+                g_selected_sub_item = 2;
+            } else if (g_settings_subview == SETTINGS_VIEW_TEXT) {
+                g_settings_subview = SETTINGS_VIEW_DISPLAY;
+                g_selected_sub_item = 5;
+            } else if (g_settings_subview != SETTINGS_VIEW_CATEGORIES) {
                         g_settings_subview = SETTINGS_VIEW_CATEGORIES;
                         g_factory_reset_stage = 0;
                         g_suspend_countdown_start_ms = 0;
@@ -595,7 +601,13 @@ void handle_navigation_key(int code, int value) {
                     g_factory_reset_stage = 0;
                     g_suspend_countdown_start_ms = 0;
                     g_selected_sub_item = was_suspend ? SETTINGS_POWER_SUSPEND_ITEM : (was_reboot ? 1 : 2);
-                } else if (g_settings_subview != SETTINGS_VIEW_CATEGORIES) {
+                } else if (g_settings_subview == SETTINGS_VIEW_THEME_SCHEDULE) {
+                g_settings_subview = SETTINGS_VIEW_TEXT;
+                g_selected_sub_item = 2;
+            } else if (g_settings_subview == SETTINGS_VIEW_TEXT) {
+                g_settings_subview = SETTINGS_VIEW_DISPLAY;
+                g_selected_sub_item = 5;
+            } else if (g_settings_subview != SETTINGS_VIEW_CATEGORIES) {
                     g_settings_subview = SETTINGS_VIEW_CATEGORIES;
                     g_factory_reset_stage = 0;
                     g_suspend_countdown_start_ms = 0;
